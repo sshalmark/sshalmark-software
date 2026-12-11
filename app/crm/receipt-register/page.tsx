@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { ReceiptRegisterModule } from "@/components/ReceiptRegisterModule";
 
 export const metadata: Metadata = {
   title: "Receipt Register",
 };
 
 export default function ReceiptRegisterPage() {
-  return <ComingSoonPage path="/crm/receipt-register" />;
+  return <ReceiptRegisterModule />;
 }

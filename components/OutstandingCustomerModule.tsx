@@ -1,0 +1,637 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  collection,
+  getDocs,
+  orderBy,
+  query,
+  where,
+} from "firebase/firestore";
+import { db } from "@/lib/firebase";
+import { PrintIcon, SubMenuIcon } from "@/components/Icons";
+import { SearchableSelect } from "@/components/SearchableSelect";
+import { CustomDatePicker } from "@/components/CustomDatePicker";
+import { useToast } from "@/components/ToastProvider";
+
+const PAGE_SIZE = 24;
+
+const DEFAULT_GROUPS = [
+  "Customer",
+  "All Ledgers",
+  "Dealer",
+  "Retailer",
+  "Job Work",
+  "Cash Customer",
+];
+
+interface CustomerBase {
+  id: string;
+  groupName: string;
+  name: string;
+  mobileNo: string;
+  mobileNo2: string;
+}
+
+interface OutstandingRow {
+  id: string;
+  groupName: string;
+  ledgerName: string;
+  mobileNo2: string;
+  jama: number;
+  kharchu: number;
+}
+
+function roundTwo(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatDateReadable(isoDate: string): string {
+  if (!isoDate) return "—";
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(parts[0], parts[1] - 1, parts[2]));
+}
+
+async function fetchOutstandingData(asOfDate: string): Promise<{
+  customers: CustomerBase[];
+  debitsById: Record<string, number>;
+  creditsById: Record<string, number>;
+}> {
+  const [custSnap, hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
+    getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
+    getDocs(
+      asOfDate
+        ? query(
+            collection(db, "hallmarkingBills"),
+            where("billDate", "<=", asOfDate)
+          )
+        : collection(db, "hallmarkingBills")
+    ),
+    getDocs(
+      asOfDate
+        ? query(
+            collection(db, "testCertificateBills"),
+            where("billDate", "<=", asOfDate)
+          )
+        : collection(db, "testCertificateBills")
+    ),
+    getDocs(
+      asOfDate
+        ? query(collection(db, "cashBills"), where("billDate", "<=", asOfDate))
+        : collection(db, "cashBills")
+    ),
+    getDocs(
+      asOfDate
+        ? query(collection(db, "receipts"), where("entryDate", "<=", asOfDate))
+        : collection(db, "receipts")
+    ),
+  ]);
+
+  const customers: CustomerBase[] = custSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      groupName: String(data.category ?? "Customer").trim() || "Customer",
+      name: String(data.name ?? "").trim(),
+      mobileNo: String(data.mobileNo ?? "").trim(),
+      mobileNo2: String(data.mobileNo2 ?? "").trim(),
+    };
+  });
+
+  const debitsById: Record<string, number> = {};
+  const creditsById: Record<string, number> = {};
+
+  const addDebit = (id: string, amount: number) => {
+    if (!id || Number.isNaN(amount)) return;
+    debitsById[id] = (debitsById[id] ?? 0) + amount;
+  };
+
+  const addCredit = (id: string, amount: number) => {
+    if (!id || Number.isNaN(amount)) return;
+    creditsById[id] = (creditsById[id] ?? 0) + amount;
+  };
+
+  for (const docSnap of hbSnap.docs) {
+    const d = docSnap.data();
+    addDebit(String(d.partyId ?? ""), Number(d.netAmount ?? 0));
+  }
+
+  for (const docSnap of tcSnap.docs) {
+    const d = docSnap.data();
+    addDebit(String(d.partyId ?? ""), Number(d.finalAmount ?? 0));
+  }
+
+  for (const docSnap of cbSnap.docs) {
+    const d = docSnap.data();
+    const finalAmt = Number(d.finalAmount ?? 0);
+    const paidOnBill = Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0);
+    const unpaid = Math.max(0, finalAmt - paidOnBill);
+    addDebit(String(d.customerId ?? ""), unpaid);
+  }
+
+  for (const docSnap of rcSnap.docs) {
+    const d = docSnap.data();
+    const received = Number(d.paidCash ?? 0) + Number(d.discount ?? 0);
+    addCredit(String(d.ledgerId ?? ""), received);
+  }
+
+  return { customers, debitsById, creditsById };
+}
+
+export function OutstandingCustomerModule() {
+  const toast = useToast();
+
+  // Filters
+  const [groupName, setGroupName] = useState("Customer");
+  const [searchName, setSearchName] = useState("");
+  const [asOfDate, setAsOfDate] = useState("");
+  const [showZeroBalances, setShowZeroBalances] = useState(false);
+
+  // Data
+  const [customers, setCustomers] = useState<CustomerBase[]>([]);
+  const [debitsById, setDebitsById] = useState<Record<string, number>>({});
+  const [creditsById, setCreditsById] = useState<Record<string, number>>({});
+  const [pageIndex, setPageIndex] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isFetchingDate, setIsFetchingDate] = useState(false);
+
+  useEffect(() => {
+    const today = getTodayIso();
+    let active = true;
+
+    fetchOutstandingData(today)
+      .then((res) => {
+        if (!active) return;
+        setAsOfDate(today);
+        setCustomers(res.customers);
+        setDebitsById(res.debitsById);
+        setCreditsById(res.creditsById);
+        setIsLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setAsOfDate(today);
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Failed to load Outstanding Customer balances."
+        );
+        setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [toast]);
+
+  const handleDateChange = (nextDate: string) => {
+    setAsOfDate(nextDate);
+    setPageIndex(0);
+    setIsFetchingDate(true);
+
+    fetchOutstandingData(nextDate)
+      .then((res) => {
+        setCustomers(res.customers);
+        setDebitsById(res.debitsById);
+        setCreditsById(res.creditsById);
+      })
+      .catch((err: unknown) => {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Failed to recalculate balances for selected date."
+        );
+      })
+      .finally(() => {
+        setIsFetchingDate(false);
+      });
+  };
+
+  const handleReset = () => {
+    const today = getTodayIso();
+    setGroupName("Customer");
+    setSearchName("");
+    setShowZeroBalances(false);
+    setPageIndex(0);
+    handleDateChange(today);
+    toast.info("Filters reset.");
+  };
+
+  const groupOptions = useMemo(() => {
+    const fromCust = customers.map((c) => c.groupName).filter(Boolean);
+    return Array.from(new Set([...DEFAULT_GROUPS, ...fromCust]));
+  }, [customers]);
+
+  const allOutstandingRows = useMemo<OutstandingRow[]>(() => {
+    const q = searchName.trim().toLowerCase();
+
+    const rows: OutstandingRow[] = [];
+    for (const cust of customers) {
+      if (
+        groupName &&
+        groupName !== "All Ledgers" &&
+        cust.groupName.toLowerCase() !== groupName.toLowerCase()
+      ) {
+        continue;
+      }
+
+      if (q) {
+        const matchesName = cust.name.toLowerCase().includes(q);
+        const matchesMob2 = cust.mobileNo2.toLowerCase().includes(q);
+        const matchesMob1 = cust.mobileNo.toLowerCase().includes(q);
+        if (!matchesName && !matchesMob2 && !matchesMob1) {
+          continue;
+        }
+      }
+
+      const debit = debitsById[cust.id] ?? 0;
+      const credit = creditsById[cust.id] ?? 0;
+      const net = roundTwo(debit - credit);
+
+      const jama = net < 0 ? Math.abs(net) : 0;
+      const kharchu = net > 0 ? net : 0;
+
+      if (!showZeroBalances && jama === 0 && kharchu === 0) {
+        continue;
+      }
+
+      rows.push({
+        id: cust.id,
+        groupName: cust.groupName,
+        ledgerName: cust.name,
+        mobileNo2: cust.mobileNo2 || cust.mobileNo,
+        jama,
+        kharchu,
+      });
+    }
+
+    return rows;
+  }, [creditsById, customers, debitsById, groupName, searchName, showZeroBalances]);
+
+  const totals = useMemo(() => {
+    let totalJama = 0;
+    let totalKharchu = 0;
+    for (const row of allOutstandingRows) {
+      totalJama += row.jama;
+      totalKharchu += row.kharchu;
+    }
+    return {
+      jama: roundTwo(totalJama),
+      kharchu: roundTwo(totalKharchu),
+    };
+  }, [allOutstandingRows]);
+
+  const totalItems = allOutstandingRows.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+  const safePageIndex = Math.min(pageIndex, totalPages - 1);
+  const startSerial = safePageIndex * PAGE_SIZE;
+  const paginatedRows = allOutstandingRows.slice(
+    startSerial,
+    startSerial + PAGE_SIZE
+  );
+
+  const loadingState = isLoading || isFetchingDate;
+
+  return (
+    <div className="flex flex-1 flex-col bg-[#fafafa] print:bg-white">
+      {/* Secondary Toolbar */}
+      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4 print:hidden">
+        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+          <Link
+            href="/"
+            className="text-[#6b7280] transition-colors hover:text-[#171717]"
+          >
+            Overview
+          </Link>
+          <span className="text-[#d4d4d8]">/</span>
+          <span className="text-[#6b7280]">CRM</span>
+          <span className="text-[#d4d4d8]">/</span>
+          <span className="truncate font-medium text-[#171717]">
+            Outstanding Customer
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
+            Customers:{" "}
+            <span className="font-medium text-[#171717]">{totalItems}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+          >
+            <PrintIcon className="h-3.5 w-3.5 text-[#52525b]" />
+            <span>Print</span>
+          </button>
+          <Link
+            href="/crm/receipt"
+            className="inline-flex h-7 items-center rounded-md bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a]"
+          >
+            + Collect Receipt
+          </Link>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5 print:p-0">
+        {/* Print-only Header */}
+        <div className="hidden border-b border-[#171717] pb-2 print:block">
+          <div className="flex items-center justify-between">
+            <h1 className="text-[16px] font-medium text-[#171717]">
+              SS Halmark — Outstanding Customer Report
+            </h1>
+            <span className="text-[11.5px] text-[#52525b]">
+              As of {formatDateReadable(asOfDate)}
+            </span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#52525b]">
+            Group: {groupName}
+            {searchName.trim() ? ` · Search: "${searchName.trim()}"` : ""}
+          </div>
+        </div>
+
+        {/* Filter Bar */}
+        <section className="rounded-lg border border-[#e6e8eb] bg-white p-4 print:hidden">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
+                <SubMenuIcon name="clock" className="h-3.5 w-3.5" />
+              </span>
+              <h1 className="text-[13.5px] font-medium text-[#171717]">
+                Outstanding Customer
+              </h1>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[#52525b]">
+              <input
+                type="checkbox"
+                checked={showZeroBalances}
+                onChange={(e) => {
+                  setShowZeroBalances(e.target.checked);
+                  setPageIndex(0);
+                }}
+                className="h-3.5 w-3.5 accent-[#18a957]"
+              />
+              <span>Show zero balances</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="oc-group"
+                className="text-[11.5px] font-medium text-[#52525b]"
+              >
+                Group Name
+              </label>
+              <SearchableSelect
+                id="oc-group"
+                ariaLabel="Group Name"
+                value={groupName}
+                onChange={(val) => {
+                  setGroupName(val || "All Ledgers");
+                  setPageIndex(0);
+                }}
+                options={groupOptions}
+                placeholder="Select Group"
+                searchPlaceholder="Search group..."
+                advanceOnEnterSelect={false}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1 lg:col-span-2">
+              <label
+                htmlFor="oc-search"
+                className="text-[11.5px] font-medium text-[#52525b]"
+              >
+                Search Name
+              </label>
+              <input
+                id="oc-search"
+                type="text"
+                value={searchName}
+                onChange={(e) => {
+                  setSearchName(e.target.value);
+                  setPageIndex(0);
+                }}
+                placeholder="Search by ledger name or mobile number..."
+                className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="oc-date"
+                className="text-[11.5px] font-medium text-[#52525b]"
+              >
+                Date
+              </label>
+              <CustomDatePicker
+                id="oc-date"
+                ariaLabel="As of Date"
+                value={asOfDate}
+                onChange={handleDateChange}
+                placeholder="Select date"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Outstanding List Table */}
+        <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
+          <div className="flex-1 overflow-x-auto">
+            <table className="w-full min-w-[780px] border-collapse text-left">
+              <thead>
+                {/* Top Grouped Header Row ("Cash" spanning JAMA & KHARCHU matching screenshot) */}
+                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
+                  <th colSpan={4} className="px-4 py-1.5" />
+                  <th
+                    colSpan={2}
+                    className="border-l border-[#cffafe] bg-[#ecfeff] px-3 py-1.5 text-center text-[12px] font-medium text-[#155e75]"
+                  >
+                    Cash
+                  </th>
+                </tr>
+
+                {/* Main Column Headers */}
+                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
+                  <th className="w-16 px-4 py-2 text-[11.5px] font-medium text-[#8b8d94]">
+                    SNo
+                  </th>
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                    Group Name
+                  </th>
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                    Ledger Name
+                  </th>
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                    Mobile No. 2
+                  </th>
+                  <th className="w-36 border-l border-[#cffafe] bg-[#ecfeff]/80 px-3 py-2 text-right text-[12px] font-medium text-[#155e75]">
+                    JAMA
+                  </th>
+                  <th className="w-36 border-l border-[#cffafe] bg-[#ecfeff]/80 px-3 py-2 text-right text-[12px] font-medium text-[#155e75]">
+                    KHARCHU
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {loadingState ? (
+                  Array.from({ length: 8 }).map((_, idx) => (
+                    <tr
+                      key={`oc-skel-${idx}`}
+                      className="border-b border-[#f0f1f3] last:border-b-0"
+                    >
+                      <td className="px-4 py-2.5 text-[12px] text-[#a1a1aa]">
+                        {idx + 1}
+                      </td>
+                      {Array.from({ length: 5 }).map((__, colIdx) => (
+                        <td
+                          key={`oc-skel-${idx}-${colIdx}`}
+                          className="border-l border-[#f4f4f6] px-3 py-2.5"
+                        >
+                          <div className="h-3.5 w-24 rounded bg-[#f4f4f5]" />
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                ) : paginatedRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
+                    >
+                      No outstanding customer balances match your selection.
+                    </td>
+                  </tr>
+                ) : (
+                  (paginatedRows).map((row, idx) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
+                    >
+                      <td className="px-4 py-2 text-[12px] text-[#8b8d94]">
+                        {startSerial + idx + 1}
+                      </td>
+                      <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12px] text-[#3f3f46]">
+                        {row.groupName}
+                      </td>
+                      <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12.5px] font-medium text-[#171717]">
+                        {row.ledgerName}
+                      </td>
+                      <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12px] text-[#3f3f46]">
+                        {row.mobileNo2 || "—"}
+                      </td>
+                      <td className="border-l border-[#cffafe] bg-[#ecfeff]/45 px-3 py-2 text-right text-[12.5px] font-medium text-[#047857]">
+                        {row.jama > 0 ? row.jama.toFixed(2) : ""}
+                      </td>
+                      <td className="border-l border-[#cffafe] bg-[#ecfeff]/45 px-3 py-2 text-right text-[12.5px] font-medium text-[#155e75]">
+                        {row.kharchu > 0 ? row.kharchu.toFixed(2) : ""}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+
+              {/* Total Footer Row */}
+              <tfoot>
+                <tr className="border-t border-[#e6e8eb] bg-[#fafafa] font-medium">
+                  <td colSpan={3} className="px-4 py-2.5 print:hidden">
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12px] font-normal text-[#3f3f46] hover:bg-[#f4f4f5]"
+                    >
+                      Reset
+                    </button>
+                  </td>
+                  <td
+                    colSpan={3}
+                    className="hidden px-4 py-2.5 print:table-cell"
+                  />
+                  <td className="px-3 py-2.5 text-right text-[12px] font-medium text-[#171717]">
+                    Total
+                  </td>
+                  <td className="border-l border-[#cffafe] bg-[#ecfeff] px-3 py-2.5 text-right text-[12.5px] font-medium text-[#047857]">
+                    {totals.jama.toFixed(2)}
+                  </td>
+                  <td className="border-l border-[#cffafe] bg-[#ecfeff] px-3 py-2.5 text-right text-[12.5px] font-medium text-[#155e75]">
+                    {totals.kharchu.toFixed(2)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+
+          {/* Pagination Footer */}
+          <div className="flex flex-col gap-2 border-t border-[#e6e8eb] bg-white px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between print:hidden">
+            <div className="text-[12px] text-[#6b7280]">
+              {totalItems === 0 ? (
+                <span>Showing 0 of 0 customers</span>
+              ) : (
+                <span>
+                  Showing{" "}
+                  <span className="font-medium text-[#171717]">
+                    {startSerial + 1}–{startSerial + paginatedRows.length}
+                  </span>{" "}
+                  of{" "}
+                  <span className="font-medium text-[#171717]">
+                    {totalItems}
+                  </span>{" "}
+                  customers
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="mr-1 text-[12px] text-[#6b7280]">
+                Page{" "}
+                <span className="font-medium text-[#171717]">
+                  {safePageIndex + 1}
+                </span>{" "}
+                of{" "}
+                <span className="font-medium text-[#171717]">
+                  {totalPages}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                disabled={safePageIndex === 0 || loadingState}
+                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] font-normal text-[#27272a] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setPageIndex((p) => Math.min(totalPages - 1, p + 1))
+                }
+                disabled={safePageIndex >= totalPages - 1 || loadingState}
+                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] font-normal text-[#27272a] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
