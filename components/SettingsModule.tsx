@@ -1,0 +1,747 @@
+"use client";
+
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import Link from "next/link";
+import { doc, setDoc, Timestamp } from "firebase/firestore";
+import { db } from "@/lib/firebase";
+import { focusNextFormControl } from "@/lib/keyboardNav";
+import {
+  DEFAULT_BANK_SETTINGS,
+  DEFAULT_GST_SETTINGS,
+  DEFAULT_INFO_SETTINGS,
+  fetchBusinessSettings,
+  type BankDetailsSettings,
+  type BusinessInfoSettings,
+  type GstSettings,
+} from "@/lib/settings";
+import { SubMenuIcon } from "@/components/Icons";
+import { NumberInput } from "@/components/NumberInput";
+import { useToast } from "@/components/ToastProvider";
+
+type SettingsTabId = "info" | "gst" | "bank";
+
+const TABS: Array<{ id: SettingsTabId; label: string; description: string }> = [
+  {
+    id: "info",
+    label: "Info",
+    description: "Business profile and address shown on printed invoices",
+  },
+  {
+    id: "gst",
+    label: "GST",
+    description: "Business GSTIN and CGST / SGST / IGST percentages used in Hallmarking Bill",
+  },
+  {
+    id: "bank",
+    label: "Bank Details",
+    description: "Bank account & UPI details displayed in Hallmarking Bill and A4 print",
+  },
+];
+
+export function SettingsModule() {
+  const toast = useToast();
+  const [activeTab, setActiveTab] = useState<SettingsTabId>("info");
+
+  const [info, setInfo] = useState<BusinessInfoSettings>(DEFAULT_INFO_SETTINGS);
+  const [gstNumber, setGstNumber] = useState(DEFAULT_GST_SETTINGS.gstNumber);
+  const [cgstPercent, setCgstPercent] = useState("");
+  const [sgstPercent, setSgstPercent] = useState("");
+  const [igstPercent, setIgstPercent] = useState("");
+  const [bank, setBank] = useState<BankDetailsSettings>(DEFAULT_BANK_SETTINGS);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const firstInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchBusinessSettings()
+      .then((settings) => {
+        if (!active) return;
+        setInfo(settings.info);
+        setGstNumber(settings.gst.gstNumber);
+        if (settings.hasSavedGst) {
+          setCgstPercent(String(settings.gst.cgstPercent));
+          setSgstPercent(String(settings.gst.sgstPercent));
+          setIgstPercent(String(settings.gst.igstPercent));
+        }
+        setBank(settings.bank);
+        setIsLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        toast.error(
+          err instanceof Error ? err.message : "Failed to load settings."
+        );
+        setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [toast]);
+
+  const handleTabChange = (tabId: SettingsTabId) => {
+    setActiveTab(tabId);
+    requestAnimationFrame(() => firstInputRef.current?.focus());
+  };
+
+  const handleFormKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Enter") return;
+    const target = event.target as HTMLElement | null;
+    if (!target || target.tagName === "BUTTON") return;
+    if (target.tagName === "TEXTAREA" && event.shiftKey) return;
+    event.preventDefault();
+    focusNextFormControl(target);
+  };
+
+  const handleSaveInfo = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    const payload: BusinessInfoSettings = {
+      companyName: info.companyName.trim() || "SS Halmark",
+      tagline: info.tagline.trim(),
+      address: info.address.trim(),
+      place: info.place.trim(),
+      state: info.state.trim(),
+      phone: info.phone.trim(),
+      email: info.email.trim(),
+      bisRecognitionNo: info.bisRecognitionNo.trim(),
+    };
+
+    setIsSaving(true);
+    try {
+      await setDoc(
+        doc(db, "settings", "info"),
+        { ...payload, updatedAt: Timestamp.now() },
+        { merge: true }
+      );
+      setInfo(payload);
+      toast.success("Business info saved.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save business info."
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveGst = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    if (cgstPercent === "" || sgstPercent === "" || igstPercent === "") {
+      toast.error("Please enter CGST, SGST, and IGST percentages.");
+      return;
+    }
+
+    const cgst = Number(cgstPercent);
+    const sgst = Number(sgstPercent);
+    const igst = Number(igstPercent);
+
+    if (
+      Number.isNaN(cgst) ||
+      Number.isNaN(sgst) ||
+      Number.isNaN(igst) ||
+      cgst < 0 ||
+      sgst < 0 ||
+      igst < 0
+    ) {
+      toast.error("CGST, SGST, and IGST percentages must be valid numbers.");
+      return;
+    }
+
+    const payload: GstSettings = {
+      gstNumber: gstNumber.trim().toUpperCase(),
+      cgstPercent: cgst,
+      sgstPercent: sgst,
+      igstPercent: igst,
+    };
+
+    setIsSaving(true);
+    try {
+      await setDoc(
+        doc(db, "settings", "gst"),
+        { ...payload, updatedAt: Timestamp.now() },
+        { merge: true }
+      );
+      setGstNumber(payload.gstNumber);
+      toast.success("GST settings saved.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save GST settings."
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveBank = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    const payload: BankDetailsSettings = {
+      companyName: bank.companyName.trim(),
+      place: bank.place.trim(),
+      bankName: bank.bankName.trim(),
+      branch: bank.branch.trim(),
+      bankAccount: bank.bankAccount.trim(),
+      ifscCode: bank.ifscCode.trim().toUpperCase(),
+      upiNo: bank.upiNo.trim(),
+    };
+
+    setIsSaving(true);
+    try {
+      await setDoc(
+        doc(db, "settings", "bank"),
+        { ...payload, updatedAt: Timestamp.now() },
+        { merge: true }
+      );
+      setBank(payload);
+      toast.success("Bank details saved.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save bank details."
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const currentTabMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0];
+
+  return (
+    <div className="flex flex-1 flex-col bg-[#fafafa]">
+      {/* Secondary Toolbar */}
+      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
+        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+          <Link
+            href="/"
+            className="text-[#6b7280] transition-colors hover:text-[#171717]"
+          >
+            Overview
+          </Link>
+          <span className="text-[#d4d4d8]">/</span>
+          <span className="text-[#6b7280]">Utilities</span>
+          <span className="text-[#d4d4d8]">/</span>
+          <span className="truncate font-medium text-[#171717]">Settings</span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            href="/transactions/hallmarking-bill"
+            className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-normal text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#171717]"
+          >
+            Open Hallmarking Bill
+          </Link>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col gap-4 p-4 sm:p-5">
+        <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
+          {/* Header */}
+          <div className="flex flex-col gap-2 border-b border-[#e6e8eb] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3">
+              <span className="flex h-8 w-8 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
+                <SubMenuIcon name="settings" className="h-4 w-4" />
+              </span>
+              <div>
+                <h1 className="text-[15px] font-medium text-[#171717]">
+                  Business &amp; Billing Settings
+                </h1>
+                <p className="text-[12px] font-normal text-[#6b7280]">
+                  {currentTabMeta.description}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Tab Navigation Bar */}
+          <div
+            role="tablist"
+            aria-label="Settings sections"
+            className="flex items-center gap-1 border-b border-[#e6e8eb] bg-[#fafafa] px-4 pt-2"
+          >
+            {TABS.map((tab) => {
+              const isSelected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  role="tab"
+                  type="button"
+                  aria-selected={isSelected}
+                  onClick={() => handleTabChange(tab.id)}
+                  className={`relative cursor-pointer rounded-t-md px-4 py-2 text-[12.5px] transition-colors ${
+                    isSelected
+                      ? "border border-b-0 border-[#e6e8eb] bg-white font-medium text-[#171717]"
+                      : "font-normal text-[#6b7280] hover:text-[#171717]"
+                  }`}
+                >
+                  {tab.label}
+                  {isSelected && (
+                    <span
+                      className="absolute inset-x-0 -bottom-px h-px bg-white"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab Panels */}
+          <div className="p-5">
+            {isLoading ? (
+              <div className="space-y-3 py-4">
+                <div className="h-8 w-1/2 rounded bg-[#f4f4f5]" />
+                <div className="h-8 w-2/3 rounded bg-[#f4f4f5]" />
+                <div className="h-8 w-1/3 rounded bg-[#f4f4f5]" />
+              </div>
+            ) : activeTab === "info" ? (
+              <form
+                onSubmit={handleSaveInfo}
+                onKeyDown={handleFormKeyDown}
+                className="space-y-4"
+              >
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-company"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Business / Company Name
+                    </label>
+                    <input
+                      ref={firstInputRef}
+                      id="info-company"
+                      type="text"
+                      value={info.companyName}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, companyName: e.target.value }))
+                      }
+                      placeholder="SS Halmark"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-tagline"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Tagline / Description
+                    </label>
+                    <input
+                      id="info-tagline"
+                      type="text"
+                      value={info.tagline}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, tagline: e.target.value }))
+                      }
+                      placeholder="BIS Recognised Assaying & Hallmarking Centre"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-phone"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Phone / Mobile No
+                    </label>
+                    <input
+                      id="info-phone"
+                      type="text"
+                      value={info.phone}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, phone: e.target.value }))
+                      }
+                      placeholder="e.g. +91 98765 43210"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-email"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Email
+                    </label>
+                    <input
+                      id="info-email"
+                      type="email"
+                      value={info.email}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, email: e.target.value }))
+                      }
+                      placeholder="e.g. info@sshalmark.com"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-place"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Place / City
+                    </label>
+                    <input
+                      id="info-place"
+                      type="text"
+                      value={info.place}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, place: e.target.value }))
+                      }
+                      placeholder="City / Place"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-state"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      State
+                    </label>
+                    <input
+                      id="info-state"
+                      type="text"
+                      value={info.state}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, state: e.target.value }))
+                      }
+                      placeholder="State"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="info-bis"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      BIS Recognition No.
+                    </label>
+                    <input
+                      id="info-bis"
+                      type="text"
+                      value={info.bisRecognitionNo}
+                      onChange={(e) =>
+                        setInfo((p) => ({
+                          ...p,
+                          bisRecognitionNo: e.target.value,
+                        }))
+                      }
+                      placeholder="e.g. BIS/AHC/..."
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1 sm:col-span-2">
+                    <label
+                      htmlFor="info-address"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Business Address
+                    </label>
+                    <textarea
+                      id="info-address"
+                      rows={2}
+                      value={info.address}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, address: e.target.value }))
+                      }
+                      placeholder="Full business address displayed on invoices"
+                      disabled={isSaving}
+                      className="w-full resize-y rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-[#f0f1f3] pt-3">
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-md bg-[#18a957] px-5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                  >
+                    {isSaving ? "Saving..." : "Save Info"}
+                  </button>
+                </div>
+              </form>
+            ) : activeTab === "gst" ? (
+              <form
+                onSubmit={handleSaveGst}
+                onKeyDown={handleFormKeyDown}
+                className="space-y-4"
+              >
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-1">
+                    <label
+                      htmlFor="gst-number"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      GST Number (GSTIN)
+                    </label>
+                    <input
+                      ref={firstInputRef}
+                      id="gst-number"
+                      type="text"
+                      value={gstNumber}
+                      onChange={(e) => setGstNumber(e.target.value)}
+                      placeholder="e.g. 37AAAAA0000A1Z5"
+                      maxLength={15}
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="gst-cgst"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      CGST Percentage (%)
+                    </label>
+                    <NumberInput
+                      id="gst-cgst"
+                      maxDecimals={2}
+                      value={cgstPercent}
+                      onValueChange={setCgstPercent}
+                      placeholder="Enter CGST %"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="gst-sgst"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      SGST Percentage (%)
+                    </label>
+                    <NumberInput
+                      id="gst-sgst"
+                      maxDecimals={2}
+                      value={sgstPercent}
+                      onValueChange={setSgstPercent}
+                      placeholder="Enter SGST %"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="gst-igst"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      IGST Percentage (%)
+                    </label>
+                    <NumberInput
+                      id="gst-igst"
+                      maxDecimals={2}
+                      value={igstPercent}
+                      onValueChange={setIgstPercent}
+                      placeholder="Enter IGST %"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-[#f0f1f3] pt-3">
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-md bg-[#18a957] px-5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                  >
+                    {isSaving ? "Saving..." : "Save GST"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form
+                onSubmit={handleSaveBank}
+                onKeyDown={handleFormKeyDown}
+                className="space-y-4"
+              >
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-company"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Company Name
+                    </label>
+                    <input
+                      ref={firstInputRef}
+                      id="bank-company"
+                      type="text"
+                      value={bank.companyName}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, companyName: e.target.value }))
+                      }
+                      placeholder="SS Halmark"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-place"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Place
+                    </label>
+                    <input
+                      id="bank-place"
+                      type="text"
+                      value={bank.place}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, place: e.target.value }))
+                      }
+                      placeholder="Place / City"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-name"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Bank Name
+                    </label>
+                    <input
+                      id="bank-name"
+                      type="text"
+                      value={bank.bankName}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, bankName: e.target.value }))
+                      }
+                      placeholder="e.g. State Bank of India"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-branch"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Branch
+                    </label>
+                    <input
+                      id="bank-branch"
+                      type="text"
+                      value={bank.branch}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, branch: e.target.value }))
+                      }
+                      placeholder="Branch name"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-account"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      Bank A/C
+                    </label>
+                    <input
+                      id="bank-account"
+                      type="text"
+                      value={bank.bankAccount}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, bankAccount: e.target.value }))
+                      }
+                      placeholder="Account number"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-ifsc"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      IFSC Code
+                    </label>
+                    <input
+                      id="bank-ifsc"
+                      type="text"
+                      value={bank.ifscCode}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, ifscCode: e.target.value }))
+                      }
+                      placeholder="e.g. SBIN0001234"
+                      maxLength={15}
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="bank-upi"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      UPI No
+                    </label>
+                    <input
+                      id="bank-upi"
+                      type="text"
+                      value={bank.upiNo}
+                      onChange={(e) =>
+                        setBank((p) => ({ ...p, upiNo: e.target.value }))
+                      }
+                      placeholder="e.g. sshalmark@sbi or mobile"
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-[#f0f1f3] pt-3">
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-md bg-[#18a957] px-5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                  >
+                    {isSaving ? "Saving..." : "Save Bank Details"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

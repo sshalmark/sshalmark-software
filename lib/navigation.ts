@@ -1,0 +1,324 @@
+export type MenuCategoryId =
+  | "masters"
+  | "transactions"
+  | "crm"
+  | "views"
+  | "utilities";
+
+export type SubMenuIconKey =
+  | "users"
+  | "package"
+  | "mapPin"
+  | "globe"
+  | "landmark"
+  | "wallet"
+  | "fileText"
+  | "award"
+  | "receipt"
+  | "tag"
+  | "banknote"
+  | "bookOpen"
+  | "clock"
+  | "barChart"
+  | "clipboardList"
+  | "shield"
+  | "database"
+  | "settings";
+
+export interface SubMenuItem {
+  label: string;
+  href: string;
+  description: string;
+  icon: SubMenuIconKey;
+  previewColumns: string[];
+  ready?: boolean;
+}
+
+export interface MainMenuItem {
+  id: MenuCategoryId;
+  label: string;
+  description: string;
+  items: SubMenuItem[];
+}
+
+export const NAVIGATION_MENU: MainMenuItem[] = [
+  {
+    id: "masters",
+    label: "Masters",
+    description: "Core reference directories, accounts, and opening balances",
+    items: [
+      {
+        label: "Customer Master",
+        href: "/masters/customer-master",
+        description: "Manage jeweller & client profiles, GST details, and contact records.",
+        icon: "users",
+        previewColumns: ["name", "category", "mobile_no", "city", "gstin"],
+        ready: true,
+      },
+      {
+        label: "Product Master",
+        href: "/masters/product-master",
+        description: "Add products with HSN codes and browse paginated product records.",
+        icon: "package",
+        previewColumns: ["product_name", "hsn_code", "created_at"],
+        ready: true,
+      },
+      {
+        label: "City Master",
+        href: "/masters/city-master",
+        description: "Add cities and browse the paginated city directory.",
+        icon: "mapPin",
+        previewColumns: ["city_name", "created_at"],
+        ready: true,
+      },
+      {
+        label: "State Master",
+        href: "/masters/state-master",
+        description: "Add states and browse the paginated state directory.",
+        icon: "globe",
+        previewColumns: ["state_name", "created_at"],
+        ready: true,
+      },
+      {
+        label: "Bank Master",
+        href: "/masters/bank-master",
+        description: "Store bank accounts, IFSC codes, branch details, and ledger mappings.",
+        icon: "landmark",
+        previewColumns: ["bank_id", "bank_name", "branch", "ifsc_code", "account_no"],
+      },
+      {
+        label: "Customer Opening",
+        href: "/masters/customer-opening",
+        description: "Set and adjust customer opening debit and credit balances for the fiscal year.",
+        icon: "wallet",
+        previewColumns: ["customer_name", "opening_date", "debit_bal", "credit_bal", "remarks"],
+      },
+    ],
+  },
+  {
+    id: "transactions",
+    label: "Transactions",
+    description: "Daily billing, hallmarking tokens, receipts, and expense entries",
+    items: [
+      {
+        label: "Hallmarking Bill",
+        href: "/transactions/hallmarking-bill",
+        description: "Generate and print BIS hallmarking service invoices with GST.",
+        icon: "fileText",
+        previewColumns: ["bill_no", "bill_date", "customer_name", "pieces", "net_amount"],
+        ready: true,
+      },
+      {
+        label: "Test Certificate Bill",
+        href: "/transactions/test-certificate-bill",
+        description: "Generate assaying & logo mark test certificate invoices with GST.",
+        icon: "award",
+        previewColumns: ["cert_bill_no", "bill_date", "customer_name", "sample_wt", "amount"],
+        ready: true,
+      },
+      {
+        label: "Expenses",
+        href: "/transactions/expenses",
+        description: "Record operational vouchers, lab consumables, and daily expenses.",
+        icon: "receipt",
+        previewColumns: ["voucher_no", "expense_date", "head", "payment_mode", "amount"],
+      },
+      {
+        label: "HUID Token",
+        href: "/transactions/huid-token",
+        description: "Issue and track HUID tokens with today's token list.",
+        icon: "tag",
+        previewColumns: ["token_no", "token_date", "customer_name", "huid_count", "status"],
+        ready: true,
+      },
+      {
+        label: "Cash Bill",
+        href: "/transactions/cash-bill",
+        description: "Create cash, credit, or delivery bills with today's bill register.",
+        icon: "banknote",
+        previewColumns: ["cash_bill_no", "bill_date", "party_name", "items", "total_amount"],
+        ready: true,
+      },
+      {
+        label: "Cash Receipts",
+        href: "/transactions/cash-receipts",
+        description: "Log cash collections against counter bills or customer accounts.",
+        icon: "wallet",
+        previewColumns: ["receipt_no", "receipt_date", "party_name", "ref_bill", "amount"],
+      },
+      {
+        label: "Bank Entry",
+        href: "/transactions/bank-entry",
+        description: "Record NEFT, RTGS, UPI, and cheque deposits or bank payments.",
+        icon: "landmark",
+        previewColumns: ["entry_no", "entry_date", "bank_name", "txn_type", "amount"],
+      },
+    ],
+  },
+  {
+    id: "crm",
+    label: "CRM",
+    description: "Customer collections, ledgers, outstandings, and cash books",
+    items: [
+      {
+        label: "Receipt",
+        href: "/crm/receipt",
+        description: "Enter customer payment receipts and settle pending invoices.",
+        icon: "receipt",
+        previewColumns: ["receipt_no", "date", "customer_name", "mode", "received_amt"],
+      },
+      {
+        label: "Receipt Register",
+        href: "/crm/receipt-register",
+        description: "Browse and filter all customer payment receipts across date ranges.",
+        icon: "clipboardList",
+        previewColumns: ["receipt_no", "date", "customer_name", "reference", "amount"],
+      },
+      {
+        label: "Customer Ledger",
+        href: "/crm/customer-ledger",
+        description: "View full chronological debit/credit ledger statements per customer.",
+        icon: "bookOpen",
+        previewColumns: ["date", "particulars", "voucher_no", "debit", "credit", "balance"],
+      },
+      {
+        label: "Outstanding Customer",
+        href: "/crm/outstanding-customer",
+        description: "Track overdue and receivable balances across all customer accounts.",
+        icon: "clock",
+        previewColumns: ["customer_name", "city", "total_billed", "received", "outstanding"],
+      },
+      {
+        label: "Cash Book",
+        href: "/crm/cash-book",
+        description: "Inspect daily cash inflows, outflows, and closing cash-in-hand.",
+        icon: "bookOpen",
+        previewColumns: ["date", "particulars", "voucher_type", "cash_in", "cash_out", "balance"],
+      },
+      {
+        label: "Cash Receipt Reg.",
+        href: "/crm/cash-receipt-reg",
+        description: "Audit all cash receipt entries filtered by date, counter, or party.",
+        icon: "clipboardList",
+        previewColumns: ["receipt_no", "date", "party_name", "bill_ref", "amount"],
+      },
+      {
+        label: "Cash Customer Ledger",
+        href: "/crm/cash-customer-ledger",
+        description: "Review ledger activity specifically for cash-account customers.",
+        icon: "users",
+        previewColumns: ["date", "party_name", "particulars", "debit", "credit", "balance"],
+      },
+    ],
+  },
+  {
+    id: "views",
+    label: "Views",
+    description: "Registers, monthly summaries, and analytical reporting views",
+    items: [
+      {
+        label: "Monthly Statement",
+        href: "/views/monthly-statement",
+        description: "Consolidated month-by-month billing, collections, and tax summary.",
+        icon: "barChart",
+        previewColumns: ["month", "hallmark_bills", "cert_bills", "collections", "net_total"],
+      },
+      {
+        label: "Hallmarking Bill Reg.",
+        href: "/views/hallmarking-bill-reg",
+        description: "Complete register of hallmarking invoices with tax and piece totals.",
+        icon: "fileText",
+        previewColumns: ["bill_no", "date", "customer_name", "pieces", "tax_amt", "total"],
+      },
+      {
+        label: "Test Certificate Bill Reg.",
+        href: "/views/test-certificate-bill-reg",
+        description: "Detailed register of all assay test certificate bills issued.",
+        icon: "award",
+        previewColumns: ["bill_no", "date", "customer_name", "samples", "tax_amt", "total"],
+      },
+      {
+        label: "Customers Info",
+        href: "/views/customers-info",
+        description: "Read-only directory view of customer contacts, GSTIN, and city details.",
+        icon: "users",
+        previewColumns: ["customer_code", "customer_name", "city", "state", "phone"],
+      },
+      {
+        label: "Expenses Register",
+        href: "/views/expenses-register",
+        description: "Itemized expense register grouped by category and payment mode.",
+        icon: "clipboardList",
+        previewColumns: ["voucher_no", "date", "expense_head", "mode", "amount"],
+      },
+      {
+        label: "Cash Bill Register",
+        href: "/views/cash-bill-register",
+        description: "Chronological register of counter cash bills and settled totals.",
+        icon: "banknote",
+        previewColumns: ["cash_bill_no", "date", "party_name", "pieces", "total_amount"],
+      },
+      {
+        label: "Bank Entry Reg.",
+        href: "/views/bank-entry-reg",
+        description: "Statement register of all bank deposits, transfers, and withdrawals.",
+        icon: "landmark",
+        previewColumns: ["entry_no", "date", "bank_name", "instrument_no", "debit", "credit"],
+      },
+    ],
+  },
+  {
+    id: "utilities",
+    label: "Utilities",
+    description: "User access administration and database backup operations",
+    items: [
+      {
+        label: "User Accounts",
+        href: "/utilities/user-accounts",
+        description: "Manage operator logins, roles, and module-level permissions.",
+        icon: "shield",
+        previewColumns: ["user_id", "username", "role", "last_active", "status"],
+      },
+      {
+        label: "BackUp",
+        href: "/utilities/backup",
+        description: "Create, download, and verify scheduled database backup snapshots.",
+        icon: "database",
+        previewColumns: ["snapshot_id", "created_at", "size", "destination", "status"],
+      },
+      {
+        label: "Settings",
+        href: "/utilities/settings",
+        description: "Configure business info, GST percentages, and bank details for billing.",
+        icon: "settings",
+        previewColumns: ["info", "gst", "bank_details"],
+        ready: true,
+      },
+    ],
+  },
+];
+
+export interface ResolvedPageMeta {
+  category: MainMenuItem;
+  item: SubMenuItem;
+}
+
+export function getPageMetaByPath(pathname: string): ResolvedPageMeta | null {
+  for (const category of NAVIGATION_MENU) {
+    for (const item of category.items) {
+      if (item.href === pathname) {
+        return { category, item };
+      }
+    }
+  }
+  return null;
+}
+
+export const ALL_SUBMENU_ITEMS: Array<SubMenuItem & { categoryLabel: string; categoryId: MenuCategoryId }> =
+  NAVIGATION_MENU.flatMap((category) =>
+    category.items.map((item) => ({
+      ...item,
+      categoryLabel: category.label,
+      categoryId: category.id,
+    }))
+  );
