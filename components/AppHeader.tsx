@@ -3,11 +3,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ALL_SUBMENU_ITEMS, NAVIGATION_MENU } from "@/lib/navigation";
+import {
+  ALL_SUBMENU_ITEMS,
+  NAVIGATION_MENU,
+  type MenuCategoryId,
+} from "@/lib/navigation";
 import {
   ArrowRightIcon,
   BrandMark,
   CategoryIcon,
+  ChevronDownIcon,
   CloseIcon,
   MenuHamburgerIcon,
   SearchIcon,
@@ -21,15 +26,41 @@ export function AppHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [openMenuId, setOpenMenuId] = useState<MenuCategoryId | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const navContainerRef = useRef<HTMLElement>(null);
+  const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHoverTimer = () => {
+    if (hoverCloseTimerRef.current) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
 
   const closeAllMenus = () => {
+    clearHoverTimer();
+    setOpenMenuId(null);
     setMobileOpen(false);
     setSearchOpen(false);
   };
 
+  const handleMenuEnter = (id: MenuCategoryId) => {
+    clearHoverTimer();
+    setOpenMenuId(id);
+  };
+
+  const handleMenuLeave = () => {
+    clearHoverTimer();
+    hoverCloseTimerRef.current = setTimeout(() => {
+      setOpenMenuId(null);
+    }, 120);
+  };
+
   const toggleSearchModal = (nextOpen?: boolean) => {
+    clearHoverTimer();
+    setOpenMenuId(null);
     setMobileOpen(false);
     setSearchOpen((prev) => {
       const target = typeof nextOpen === "boolean" ? nextOpen : !prev;
@@ -40,17 +71,23 @@ export function AppHeader() {
 
   useEffect(() => {
     const handlePopState = () => {
+      clearHoverTimer();
+      setOpenMenuId(null);
       setMobileOpen(false);
       setSearchOpen(false);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        clearHoverTimer();
+        setOpenMenuId(null);
         setMobileOpen(false);
         setSearchOpen(false);
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        clearHoverTimer();
+        setOpenMenuId(null);
         setMobileOpen(false);
         setSearchOpen((prev) => {
           const next = !prev;
@@ -60,11 +97,24 @@ export function AppHeader() {
       }
     };
 
+    const handlePointerDownOutside = (event: MouseEvent) => {
+      if (
+        navContainerRef.current &&
+        !navContainerRef.current.contains(event.target as Node)
+      ) {
+        clearHoverTimer();
+        setOpenMenuId(null);
+      }
+    };
+
     window.addEventListener("popstate", handlePopState);
     document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handlePointerDownOutside);
     return () => {
+      clearHoverTimer();
       window.removeEventListener("popstate", handlePopState);
       document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handlePointerDownOutside);
     };
   }, []);
 
@@ -76,6 +126,13 @@ export function AppHeader() {
       return () => clearTimeout(timer);
     }
   }, [searchOpen]);
+
+  const activeCategoryId = useMemo(() => {
+    const found = NAVIGATION_MENU.find((category) =>
+      category.items.some((item) => item.href === pathname)
+    );
+    return found?.id ?? null;
+  }, [pathname]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -91,21 +148,137 @@ export function AppHeader() {
   return (
     <>
       <header className="sticky top-0 z-40 h-12 w-full border-b border-[#e6e8eb] bg-white print:hidden">
-        <div className="mx-auto flex h-full w-full items-center justify-between px-4">
-          {/* Left: Only SS Halmark name */}
-          <Link
-            href="/"
-            onClick={closeAllMenus}
-            className="flex items-center gap-2 rounded-md py-1 pr-1 text-[13.5px] font-medium tracking-[-0.01em] text-[#171717] transition-opacity hover:opacity-85"
-          >
-            <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5]">
-              <BrandMark className="h-3.5 w-3.5" />
-            </span>
-            <span>SS Halmark</span>
-          </Link>
+        <div className="mx-auto flex h-full w-full items-center justify-between gap-4 px-4">
+          {/* Left: SS Halmark Brand + Hover/Click Main Menu Dropdowns */}
+          <div className="flex min-w-0 items-center gap-5">
+            <Link
+              href="/"
+              onClick={closeAllMenus}
+              className="flex shrink-0 items-center gap-2 rounded-md py-1 pr-1 text-[13.5px] font-medium tracking-[-0.01em] text-[#171717] transition-opacity hover:opacity-85"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5]">
+                <BrandMark className="h-3.5 w-3.5" />
+              </span>
+              <span>SS Halmark</span>
+            </Link>
+
+            <nav
+              ref={navContainerRef}
+              aria-label="Main header navigation"
+              className="hidden items-center gap-1 md:flex"
+            >
+              {NAVIGATION_MENU.map((category) => {
+                const isOpen = openMenuId === category.id;
+                const isActive = activeCategoryId === category.id;
+
+                return (
+                  <div
+                    key={category.id}
+                    className="relative"
+                    onMouseEnter={() => handleMenuEnter(category.id)}
+                    onMouseLeave={handleMenuLeave}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      aria-haspopup="menu"
+                      onClick={() => {
+                        clearHoverTimer();
+                        setOpenMenuId((prev) =>
+                          prev === category.id ? null : category.id
+                        );
+                      }}
+                      className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12.5px] transition-colors ${
+                        isActive
+                          ? "bg-[#ecfdf5] font-medium text-[#047857]"
+                          : isOpen
+                            ? "bg-[#f4f4f5] font-medium text-[#171717]"
+                            : "font-normal text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#171717]"
+                      }`}
+                    >
+                      <CategoryIcon
+                        id={category.id}
+                        className={`h-3.5 w-3.5 ${
+                          isActive || isOpen ? "text-[#18a957]" : "text-[#6b7280]"
+                        }`}
+                      />
+                      <span>{category.label}</span>
+                      <ChevronDownIcon
+                        className={`h-3 w-3 text-[#8b8d94] transition-transform duration-150 ${
+                          isOpen ? "rotate-180" : "rotate-0"
+                        }`}
+                      />
+                    </button>
+
+                    {isOpen && (
+                      <div
+                        role="menu"
+                        aria-label={`${category.label} submenu`}
+                        className="absolute left-0 top-full z-50 pt-1.5"
+                      >
+                        <div className="w-[260px] rounded-lg border border-[#e4e4e7] bg-white shadow-[0_14px_34px_-6px_rgba(0,0,0,0.12),0_4px_10px_-2px_rgba(0,0,0,0.05)]">
+                          <div className="flex items-center justify-between border-b border-[#f0f1f3] px-3 py-2">
+                            <span className="flex items-center gap-1.5 text-[12px] font-medium text-[#171717]">
+                              <CategoryIcon
+                                id={category.id}
+                                className="h-3.5 w-3.5 text-[#18a957]"
+                              />
+                              <span>{category.label}</span>
+                            </span>
+                            <span className="text-[10.5px] font-normal text-[#9ca3af]">
+                              {category.items.length}{" "}
+                              {category.items.length === 1 ? "page" : "pages"}
+                            </span>
+                          </div>
+
+                          <div className="max-h-[70vh] overflow-y-auto p-1.5">
+                            {category.items.map((item) => {
+                              const isCurrent = pathname === item.href;
+                              return (
+                                <Link
+                                  key={item.href}
+                                  href={item.href}
+                                  role="menuitem"
+                                  onClick={closeAllMenus}
+                                  className={`group flex items-center justify-between rounded-md px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                                    isCurrent
+                                      ? "bg-[#ecfdf5] font-medium text-[#047857]"
+                                      : "font-normal text-[#27272a] hover:bg-[#f5f6f8] hover:text-[#171717]"
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <SubMenuIcon
+                                      name={item.icon}
+                                      className={`h-3.5 w-3.5 shrink-0 ${
+                                        isCurrent
+                                          ? "text-[#18a957]"
+                                          : "text-[#6b7280] group-hover:text-[#18a957]"
+                                      }`}
+                                    />
+                                    <span className="truncate">
+                                      {item.label}
+                                    </span>
+                                  </span>
+                                  {isCurrent ? (
+                                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#18a957]" />
+                                  ) : (
+                                    <ArrowRightIcon className="h-3 w-3 shrink-0 text-[#9ca3af] opacity-0 transition-opacity group-hover:opacity-100" />
+                                  )}
+                                </Link>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+          </div>
 
           {/* Right: Quick Search pill + Minimal Avatar + Mobile trigger */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => toggleSearchModal(true)}

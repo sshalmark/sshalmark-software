@@ -24,7 +24,7 @@ const DEFAULT_OPEN_SECTIONS: Record<MenuCategoryId, boolean> = {
 export function AppSidebar() {
   const pathname = usePathname();
 
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(true);
   const [openSections, setOpenSections] = useState<
     Record<MenuCategoryId, boolean>
   >(DEFAULT_OPEN_SECTIONS);
