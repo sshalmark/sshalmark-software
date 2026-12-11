@@ -226,22 +226,25 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
       {
         label: "Monthly Statement",
         href: "/views/monthly-statement",
-        description: "Consolidated month-by-month billing, collections, and tax summary.",
+        description: "Licensee-wise hallmarking pieces, rejections, gold weight, and billing totals.",
         icon: "barChart",
+        ready: true,
         previewColumns: ["month", "hallmark_bills", "cert_bills", "collections", "net_total"],
       },
       {
         label: "Hallmarking Bill Reg.",
         href: "/views/hallmarking-bill-reg",
-        description: "Complete register of hallmarking invoices with tax and piece totals.",
+        description: "Complete register of hallmarking invoices with tax, weight, and piece totals.",
         icon: "fileText",
+        ready: true,
         previewColumns: ["bill_no", "date", "customer_name", "pieces", "tax_amt", "total"],
       },
       {
         label: "Test Certificate Bill Reg.",
         href: "/views/test-certificate-bill-reg",
-        description: "Detailed register of all assay test certificate bills issued.",
+        description: "Detailed register of all assay test certificate bills with weight, photos, and tax totals.",
         icon: "award",
+        ready: true,
         previewColumns: ["bill_no", "date", "customer_name", "samples", "tax_amt", "total"],
       },
       {
@@ -261,8 +264,9 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
       {
         label: "Cash Bill Register",
         href: "/views/cash-bill-register",
-        description: "Chronological register of counter cash bills and settled totals.",
+        description: "Chronological register of counter cash bills, discounts, and settled totals.",
         icon: "banknote",
+        ready: true,
         previewColumns: ["cash_bill_no", "date", "party_name", "pieces", "total_amount"],
       },
       {

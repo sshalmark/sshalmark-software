@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { CashBillRegisterModule } from "@/components/CashBillRegisterModule";
 
 export const metadata: Metadata = {
   title: "Cash Bill Register",
 };
 
 export default function CashBillRegisterPage() {
-  return <ComingSoonPage path="/views/cash-bill-register" />;
+  return <CashBillRegisterModule />;
 }

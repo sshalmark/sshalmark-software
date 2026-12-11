@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { MonthlyStatementModule } from "@/components/MonthlyStatementModule";
 
 export const metadata: Metadata = {
   title: "Monthly Statement",
 };
 
 export default function MonthlyStatementPage() {
-  return <ComingSoonPage path="/views/monthly-statement" />;
+  return <MonthlyStatementModule />;
 }
