@@ -97,9 +97,97 @@ function formatBalanceWithTag(amount: number): string {
   return "0.00";
 }
 
+type LedgerMode = "customer" | "cash-customer";
+
 async function fetchCustomerEntries(
-  customerId: string
+  customerId: string,
+  mode: LedgerMode
 ): Promise<RawLedgerEntry[]> {
+  if (mode === "cash-customer") {
+    const [cbSnap, rcSnap, crSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, "cashBills"), where("customerId", "==", customerId))
+      ),
+      getDocs(
+        query(collection(db, "receipts"), where("ledgerId", "==", customerId))
+      ),
+      getDocs(
+        query(
+          collection(db, "cashReceipts"),
+          where("customerId", "==", customerId)
+        )
+      ),
+    ]);
+
+    const entries: RawLedgerEntry[] = [];
+
+    for (const docSnap of cbSnap.docs) {
+      const d = docSnap.data();
+      const finalAmt = roundTwo(Number(d.finalAmount ?? 0));
+      const paidOnBill = roundTwo(
+        Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0)
+      );
+      const paymentType = String(d.paymentType ?? "Cash");
+      const narration = String(d.narration ?? "").trim();
+
+      entries.push({
+        id: `cb-${docSnap.id}`,
+        date: String(d.billDate ?? ""),
+        entryNo: String(d.billNo ?? ""),
+        particulars: narration
+          ? `Cash Bill (${paymentType}) · ${narration}`
+          : `Cash Bill (${paymentType})`,
+        jama: paidOnBill,
+        kharchu: finalAmt,
+        createdAtMs: extractCreatedAtMs(d.createdAt),
+      });
+    }
+
+    for (const docSnap of rcSnap.docs) {
+      const d = docSnap.data();
+      if (d.paymentMode !== "Cash") continue;
+      const paidCash = roundTwo(Number(d.paidCash ?? 0));
+      const discount = roundTwo(Number(d.discount ?? 0));
+      const desc = String(d.description ?? "").trim();
+
+      const detailParts = ["Cash Receipt"];
+      if (discount > 0) detailParts.push(`Disc: ₹${discount.toFixed(2)}`);
+      if (desc) detailParts.push(desc);
+
+      entries.push({
+        id: `rc-${docSnap.id}`,
+        date: String(d.entryDate ?? ""),
+        entryNo: String(d.entryNo ?? ""),
+        particulars: detailParts.join(" · "),
+        jama: roundTwo(paidCash + discount),
+        kharchu: 0,
+        createdAtMs: extractCreatedAtMs(d.createdAt),
+      });
+    }
+
+    for (const docSnap of crSnap.docs) {
+      const d = docSnap.data();
+      const amount = roundTwo(
+        Number(d.amount ?? d.paidCash ?? 0) + Number(d.discount ?? 0)
+      );
+      const desc = String(d.description ?? d.narration ?? "").trim();
+      entries.push({
+        id: `cr-${docSnap.id}`,
+        date: String(d.receiptDate ?? d.entryDate ?? ""),
+        entryNo: String(d.receiptNo ?? d.entryNo ?? ""),
+        particulars: desc ? `Cash Receipt · ${desc}` : "Cash Receipt",
+        jama: amount,
+        kharchu: 0,
+        createdAtMs: extractCreatedAtMs(d.createdAt),
+      });
+    }
+
+    return entries.sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return a.createdAtMs - b.createdAtMs;
+    });
+  }
+
   const [hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
     getDocs(
       query(
@@ -205,13 +293,24 @@ async function fetchCustomerEntries(
   });
 }
 
-export function CustomerLedgerModule() {
+export function CustomerLedgerModule({
+  mode = "customer",
+}: {
+  mode?: LedgerMode;
+}) {
+  const isCashCustomerMode = mode === "cash-customer";
+  const pageTitle = isCashCustomerMode
+    ? "Cash Customer Ledger"
+    : "Customer Ledger";
+
   const toast = useToast();
 
   // Filter selections
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [groupName, setGroupName] = useState("Customer");
+  const [groupName, setGroupName] = useState(
+    isCashCustomerMode ? "All Ledgers" : "Customer"
+  );
   const [ledgerId, setLedgerId] = useState("");
 
   // Data
@@ -266,11 +365,11 @@ export function CustomerLedgerModule() {
     }
     setIsLoadingLedger(true);
     try {
-      const list = await fetchCustomerEntries(selectedCustomerId);
+      const list = await fetchCustomerEntries(selectedCustomerId, mode);
       setRawEntries(list);
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to load customer ledger."
+        err instanceof Error ? err.message : `Failed to load ${pageTitle.toLowerCase()}.`
       );
     } finally {
       setIsLoadingLedger(false);
@@ -309,7 +408,7 @@ export function CustomerLedgerModule() {
   const handleReset = () => {
     setFromDate(getFiscalYearStartIso());
     setToDate(getTodayIso());
-    setGroupName("Customer");
+    setGroupName(isCashCustomerMode ? "All Ledgers" : "Customer");
     setLedgerId("");
     setRawEntries([]);
     toast.info("Ledger filters reset.");
@@ -403,7 +502,7 @@ export function CustomerLedgerModule() {
           <span className="text-[#6b7280]">CRM</span>
           <span className="text-[#d4d4d8]">/</span>
           <span className="truncate font-medium text-[#171717]">
-            Customer Ledger
+            {pageTitle}
           </span>
         </div>
 
@@ -438,7 +537,7 @@ export function CustomerLedgerModule() {
         <div className="hidden border-b border-[#171717] pb-2 print:block">
           <div className="flex items-center justify-between">
             <h1 className="text-[16px] font-medium text-[#171717]">
-              SS Halmark — Customer Ledger
+              SS Halmark — {pageTitle}
             </h1>
             <span className="text-[11.5px] text-[#52525b]">
               {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
@@ -446,7 +545,8 @@ export function CustomerLedgerModule() {
           </div>
           <div className="mt-1 flex items-center justify-between text-[11px] text-[#52525b]">
             <span>
-              Group: {groupName} · Ledger: {selectedCustomer?.name ?? "—"}
+              {isCashCustomerMode ? "" : `Group: ${groupName} · `}Ledger:{" "}
+              {selectedCustomer?.name ?? "—"}
             </span>
             <span>Opening Amt: {formatBalanceWithTag(openingAmt)}</span>
           </div>
@@ -461,7 +561,7 @@ export function CustomerLedgerModule() {
                 <SubMenuIcon name="bookOpen" className="h-3.5 w-3.5" />
               </span>
               <h1 className="text-[13.5px] font-medium text-[#171717]">
-                Customer Ledger
+                {pageTitle}
               </h1>
             </div>
 
@@ -523,28 +623,34 @@ export function CustomerLedgerModule() {
             </div>
           </div>
 
-          {/* Group Name, Ledger Name, Opening Amt */}
+          {/* Group Name (only in Customer Ledger), Ledger Name, Opening Amt */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="cl-group"
-                className="text-[11.5px] font-medium text-[#52525b]"
-              >
-                Group Name
-              </label>
-              <SearchableSelect
-                id="cl-group"
-                ariaLabel="Group Name"
-                value={groupName}
-                onChange={handleGroupChange}
-                options={groupOptions}
-                placeholder="Select Group"
-                searchPlaceholder="Search group..."
-                advanceOnEnterSelect={false}
-              />
-            </div>
+            {!isCashCustomerMode && (
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="cl-group"
+                  className="text-[11.5px] font-medium text-[#52525b]"
+                >
+                  Group Name
+                </label>
+                <SearchableSelect
+                  id="cl-group"
+                  ariaLabel="Group Name"
+                  value={groupName}
+                  onChange={handleGroupChange}
+                  options={groupOptions}
+                  placeholder="Select Group"
+                  searchPlaceholder="Search group..."
+                  advanceOnEnterSelect={false}
+                />
+              </div>
+            )}
 
-            <div className="flex flex-col gap-1 lg:col-span-2">
+            <div
+              className={`flex flex-col gap-1 ${
+                isCashCustomerMode ? "lg:col-span-3" : "lg:col-span-2"
+              }`}
+            >
               <label
                 htmlFor="cl-ledger"
                 className="text-[11.5px] font-medium text-[#52525b]"

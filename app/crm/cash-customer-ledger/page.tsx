@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { CustomerLedgerModule } from "@/components/CustomerLedgerModule";
 
 export const metadata: Metadata = {
   title: "Cash Customer Ledger",
 };
 
 export default function CashCustomerLedgerPage() {
-  return <ComingSoonPage path="/crm/cash-customer-ledger" />;
+  return <CustomerLedgerModule mode="cash-customer" />;
 }

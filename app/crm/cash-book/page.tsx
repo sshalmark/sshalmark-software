@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { CashBookModule } from "@/components/CashBookModule";
 
 export const metadata: Metadata = {
   title: "Cash Book",
 };
 
 export default function CashBookPage() {
-  return <ComingSoonPage path="/crm/cash-book" />;
+  return <CashBookModule />;
 }
