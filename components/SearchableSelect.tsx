@@ -92,6 +92,12 @@ export function SearchableSelect({
     );
   }, [normalizedOptions, debouncedQuery]);
 
+  const MAX_RENDERED_OPTIONS = 150;
+  const visibleOptions = useMemo(
+    () => filteredOptions.slice(0, MAX_RENDERED_OPTIONS),
+    [filteredOptions]
+  );
+
   const selectedOption = useMemo(
     () => normalizedOptions.find((opt) => opt.value === value) ?? null,
     [normalizedOptions, value]
@@ -237,9 +243,9 @@ export function SearchableSelect({
       event.preventDefault();
       event.stopPropagation();
       setHighlightedIndex((prev) =>
-        filteredOptions.length === 0
+        visibleOptions.length === 0
           ? 0
-          : Math.min(filteredOptions.length - 1, prev + 1)
+          : Math.min(visibleOptions.length - 1, prev + 1)
       );
       return;
     }
@@ -254,7 +260,7 @@ export function SearchableSelect({
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      const chosen = filteredOptions[highlightedIndex];
+      const chosen = visibleOptions[highlightedIndex];
       if (chosen) {
         commitOption(chosen.value, true);
       }
@@ -354,40 +360,48 @@ export function SearchableSelect({
                 </button>
               )}
 
-              {filteredOptions.length === 0 ? (
+              {visibleOptions.length === 0 ? (
                 <div className="px-2.5 py-4 text-center text-[12px] text-[#8b8d94]">
                   {emptyMessage}
                 </div>
               ) : (
-                filteredOptions.map((opt, idx) => {
-                  const isSelected = opt.value === value;
-                  const isHighlighted = idx === highlightedIndex;
-                  return (
-                    <button
-                      key={opt.value}
-                      ref={(el) => {
-                        optionRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      onMouseEnter={() => setHighlightedIndex(idx)}
-                      onClick={() => commitOption(opt.value, false)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[12px] transition-colors ${
-                        isSelected
-                          ? "bg-[#ecfdf5] font-medium text-[#047857]"
-                          : isHighlighted
-                            ? "bg-[#f4f4f5] font-normal text-[#171717]"
-                            : "font-normal text-[#27272a] hover:bg-[#f5f6f8]"
-                      }`}
-                    >
-                      <span className="truncate">{opt.label}</span>
-                      {isSelected && (
-                        <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[#18a957]" />
-                      )}
-                    </button>
-                  );
-                })
+                <>
+                  {visibleOptions.map((opt, idx) => {
+                    const isSelected = opt.value === value;
+                    const isHighlighted = idx === highlightedIndex;
+                    return (
+                      <button
+                        key={opt.value}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setHighlightedIndex(idx)}
+                        onClick={() => commitOption(opt.value, false)}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[12px] transition-colors ${
+                          isSelected
+                            ? "bg-[#ecfdf5] font-medium text-[#047857]"
+                            : isHighlighted
+                              ? "bg-[#f4f4f5] font-normal text-[#171717]"
+                              : "font-normal text-[#27272a] hover:bg-[#f5f6f8]"
+                        }`}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {isSelected && (
+                          <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[#18a957]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                  {filteredOptions.length > MAX_RENDERED_OPTIONS && (
+                    <div className="border-t border-[#f0f1f3] px-2 py-1.5 text-center text-[11px] text-[#6b7280]">
+                      Showing {MAX_RENDERED_OPTIONS} of {filteredOptions.length}{" "}
+                      matches — type to narrow search
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>,
