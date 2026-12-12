@@ -689,3 +689,48 @@ export function PrintIcon({ className = "h-3.5 w-3.5" }: IconProps) {
     </svg>
   );
 }
+
+export function UsbIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M8 13.5V3M8 3L6.25 4.75M8 3L9.75 4.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8 9.5L4.5 7.75V6"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8 8L11.5 6.25V4.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="13.5" r="1.25" fill="currentColor" />
+      <rect x="3.5" y="4.25" width="2" height="2" rx="0.4" fill="currentColor" />
+      <circle cx="11.5" cy="4.25" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function BluetoothIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M4.5 5L11.5 10.75L7.75 14V2L11.5 5.25L4.5 11"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

@@ -16,13 +16,16 @@ import {
   ChevronDownIcon,
   CloseIcon,
   MenuHamburgerIcon,
+  PrintIcon,
   SearchIcon,
   SubMenuIcon,
 } from "@/components/Icons";
+import { usePrinter } from "@/components/PrinterProvider";
 
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const { connectedPrinter, openPrinterModal } = usePrinter();
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -279,8 +282,38 @@ export function AppHeader() {
             </nav>
           </div>
 
-          {/* Right: Quick Search pill + Minimal Avatar + Mobile trigger */}
+          {/* Right: Connect Printer + Quick Search pill + Minimal Avatar + Mobile trigger */}
           <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                closeAllMenus();
+                openPrinterModal();
+              }}
+              title={
+                connectedPrinter
+                  ? `Connected: ${connectedPrinter.name}`
+                  : "Connect USB or Bluetooth Thermal Printer"
+              }
+              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[12px] transition-colors ${
+                connectedPrinter
+                  ? "border-[#bbf7d0] bg-[#ecfdf5] font-medium text-[#047857] hover:bg-[#d1fae5]/70"
+                  : "border-[#e4e4e7] bg-[#fafafa] font-normal text-[#3f3f46] hover:border-[#d4d4d8] hover:bg-white hover:text-[#171717]"
+              }`}
+            >
+              <PrintIcon
+                className={`h-3.5 w-3.5 ${
+                  connectedPrinter ? "text-[#18a957]" : "text-[#6b7280]"
+                }`}
+              />
+              {connectedPrinter && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[#18a957]" />
+              )}
+              <span className="hidden max-w-[140px] truncate sm:inline">
+                {connectedPrinter ? connectedPrinter.name : "Connect Printer"}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => toggleSearchModal(true)}

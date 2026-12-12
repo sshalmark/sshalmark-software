@@ -25,16 +25,25 @@ import { db } from "@/lib/firebase";
 import {
   serverAddDoc,
   serverDeleteDoc,
-  serverGetCount,
   serverGetDocs,
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
-import { SubMenuIcon } from "@/components/Icons";
+import {
+  DEFAULT_INFO_SETTINGS,
+  fetchBusinessSettings,
+  type BusinessInfoSettings,
+} from "@/lib/settings";
+import {
+  buildHuidTokenEscPosPayload,
+  openBrowserHuidThermalPrint,
+} from "@/lib/thermalPrinter";
+import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
+import { usePrinter } from "@/components/PrinterProvider";
 import { useToast } from "@/components/ToastProvider";
 import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
 
@@ -74,6 +83,11 @@ function getTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatYearSerialBillNo(year: string, seq: number): string {
+  const safeYear = /^\d{4}$/.test(year) ? year : String(new Date().getFullYear());
+  return `${safeYear}${Math.max(1, seq)}`;
+}
+
 function extractCreatedAtMs(raw: unknown): number {
   if (raw instanceof Timestamp) return raw.toMillis();
   if (typeof raw === "number") return raw;
@@ -110,9 +124,13 @@ function mapDocToToken(
 
 export function HuidTokenModule() {
   const toast = useToast();
+  const { connectedPrinter, printEscPos, openPrinterModal } = usePrinter();
 
   // Reference data
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
+  const [businessInfo, setBusinessInfo] = useState<BusinessInfoSettings>(
+    DEFAULT_INFO_SETTINGS
+  );
   const [todayIso, setTodayIso] = useState("");
 
   // 1. Bill Details
@@ -172,10 +190,16 @@ export function HuidTokenModule() {
         query(collection(db, "huidTokens"), where("tokenDate", "==", today)),
         "huidTokens:today"
       ),
+      fetchBusinessSettings().catch(() => null),
     ])
-      .then(async ([customersSnap, latestTokenSnap, todaySnap]) => {
+      .then(async ([customersSnap, latestTokenSnap, todaySnap, settings]) => {
         if (!active) return;
 
+        if (settings?.info) {
+          setBusinessInfo(settings.info);
+        }
+
+        const currentYear = today.slice(0, 4);
         setTodayIso(today);
         setTokenDate((prev) => prev || today);
         setCustomers(
@@ -197,22 +221,36 @@ export function HuidTokenModule() {
           })
         );
 
-        const latestSeqRaw = latestTokenSnap.docs[0]?.data()?.billSequence;
         let nextSeq = 1;
         if (!latestTokenSnap.empty) {
-          if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
-            nextSeq = latestSeqRaw + 1;
-          } else {
-            const countSnap = await serverGetCount(
-              collection(db, "huidTokens"),
-              "huidTokens:countFallback"
-            );
-            nextSeq = countSnap.data().count + 1;
+          const latestData = latestTokenSnap.docs[0].data();
+          const latestBillNo = String(latestData.billNo ?? "");
+          const latestYear = String(
+            latestData.tokenYear ??
+              String(latestData.tokenDate ?? "").slice(0, 4)
+          );
+          const hasYearFormat =
+            latestData.tokenYear === currentYear ||
+            (latestBillNo.startsWith(currentYear) && latestBillNo.length > 4);
+
+          if (latestYear === currentYear && hasYearFormat) {
+            if (
+              typeof latestData.billSequence === "number" &&
+              Number.isFinite(latestData.billSequence)
+            ) {
+              nextSeq = latestData.billSequence + 1;
+            } else {
+              const suffixNum = Number(latestBillNo.slice(4));
+              nextSeq =
+                Number.isFinite(suffixNum) && suffixNum > 0
+                  ? suffixNum + 1
+                  : 1;
+            }
           }
         }
         if (!active) return;
         setBillSequence(nextSeq);
-        setBillNo(String(nextSeq));
+        setBillNo(formatYearSerialBillNo(currentYear, nextSeq));
 
         const todays = todaySnap.docs
           .map(mapDocToToken)
@@ -269,10 +307,12 @@ export function HuidTokenModule() {
   };
 
   const resetForm = (nextSeq: number) => {
+    const activeDate = todayIso || getTodayIso();
+    const year = activeDate.slice(0, 4);
     setEditingId(null);
     setBillSequence(nextSeq);
-    setBillNo(String(nextSeq));
-    setTokenDate(todayIso || getTodayIso());
+    setBillNo(formatYearSerialBillNo(year, nextSeq));
+    setTokenDate(activeDate);
     setCustomerId("");
     setCustomerName("");
     setLicenceNo("");
@@ -280,6 +320,20 @@ export function HuidTokenModule() {
     setTotalWeight("");
     setBoxNo("");
     setDelivery(false);
+  };
+
+  const initiateThermalPrint = async (token: HuidTokenRecord) => {
+    if (connectedPrinter) {
+      const payload = await buildHuidTokenEscPosPayload(token, businessInfo, 2);
+      const printed = await printEscPos(payload);
+      if (printed) {
+        toast.success(
+          `Printed HUID Token #${token.billNo} (2 copies) on ${connectedPrinter.name}.`
+        );
+        return;
+      }
+    }
+    openBrowserHuidThermalPrint(token, businessInfo, 2);
   };
 
   const handleStartEdit = (row: HuidTokenRecord) => {
@@ -321,12 +375,21 @@ export function HuidTokenModule() {
       return;
     }
 
-    const activeSeq = editingId
-      ? todayTokens.find((t) => t.id === editingId)?.billSequence ??
-        billSequence
-      : Number(billNo) || billSequence;
+    const tokenYear = tokenDate.slice(0, 4) || (todayIso || getTodayIso()).slice(0, 4);
+    let activeSeq = billSequence;
+    if (editingId) {
+      activeSeq =
+        todayTokens.find((t) => t.id === editingId)?.billSequence ??
+        billSequence;
+    } else if (billNo.trim().startsWith(tokenYear) && billNo.trim().length > 4) {
+      const parsedSuffix = Number(billNo.trim().slice(4));
+      if (Number.isFinite(parsedSuffix) && parsedSuffix > 0) {
+        activeSeq = parsedSuffix;
+      }
+    }
 
     const payloadBase = {
+      tokenYear,
       billSequence: activeSeq,
       billNo: billNo.trim(),
       tokenDate,
@@ -390,7 +453,12 @@ export function HuidTokenModule() {
 
         const nextSeq = Math.max(billSequence, activeSeq) + 1;
         resetForm(nextSeq);
-        toast.success(`HUID Token #${newRecord.billNo} saved.`);
+        toast.success(
+          connectedPrinter
+            ? `HUID Token #${newRecord.billNo} generated. Printing 2 copies...`
+            : `HUID Token #${newRecord.billNo} generated. Opening thermal print (2 copies)...`
+        );
+        void initiateThermalPrint(newRecord);
         pendingFocusFirstRef.current = true;
       }
     } catch (err) {
@@ -479,6 +547,22 @@ export function HuidTokenModule() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={openPrinterModal}
+              className={`hidden cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors sm:inline-flex ${
+                connectedPrinter
+                  ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                  : "border-[#e4e4e7] bg-[#fafafa] text-[#52525b] hover:bg-white hover:text-[#171717]"
+              }`}
+            >
+              <PrintIcon className="h-3.5 w-3.5" />
+              <span>
+                {connectedPrinter
+                  ? `Thermal: ${connectedPrinter.name}`
+                  : "Printer Not Connected"}
+              </span>
+            </button>
             <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
               Bill No:{" "}
               <span className="font-medium text-[#171717]">
@@ -725,7 +809,7 @@ export function HuidTokenModule() {
                       ? "Saving..."
                       : editingId
                         ? "Update Token"
-                        : "Save Token"}
+                        : "Generate & Print (2 Copies)"}
                   </button>
                 </div>
               </div>
@@ -876,6 +960,15 @@ export function HuidTokenModule() {
                         </td>
                         <td className="border-l border-[#f4f4f6] px-3 py-2">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void initiateThermalPrint(row)}
+                              title={`Print 2 copies of Token #${row.billNo}`}
+                              aria-label={`Print Token #${row.billNo}`}
+                              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857] transition-colors hover:bg-[#d1fae5]"
+                            >
+                              <PrintIcon className="h-3.5 w-3.5" />
+                            </button>
                             <EditActionButton
                               onClick={() => handleStartEdit(row)}
                               label={`Edit Token #${row.billNo}`}

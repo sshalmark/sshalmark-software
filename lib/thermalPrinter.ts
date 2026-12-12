@@ -1,0 +1,794 @@
+import type { BusinessInfoSettings } from "@/lib/settings";
+
+export interface WebUsbOutEndpoint {
+  endpointNumber: number;
+  direction: "in" | "out";
+  type: "bulk" | "interrupt" | "isochronous";
+}
+
+export interface WebUsbAlternateInterface {
+  interfaceClass: number;
+  endpoints: WebUsbOutEndpoint[];
+}
+
+export interface WebUsbInterface {
+  interfaceNumber: number;
+  alternate: WebUsbAlternateInterface;
+  alternates: WebUsbAlternateInterface[];
+}
+
+export interface WebUsbConfiguration {
+  interfaces: WebUsbInterface[];
+}
+
+export interface WebUsbDevice {
+  productName?: string;
+  manufacturerName?: string;
+  serialNumber?: string;
+  opened: boolean;
+  configuration: WebUsbConfiguration | null;
+  open(): Promise<void>;
+  close(): Promise<void>;
+  selectConfiguration(configurationValue: number): Promise<void>;
+  claimInterface(interfaceNumber: number): Promise<void>;
+  transferOut(
+    endpointNumber: number,
+    data: BufferSource
+  ): Promise<{ status: string; bytesWritten: number }>;
+}
+
+export interface WebUsbNavigator {
+  requestDevice(options: {
+    filters: Array<{
+      vendorId?: number;
+      productId?: number;
+      classCode?: number;
+    }>;
+  }): Promise<WebUsbDevice>;
+  addEventListener(
+    type: "disconnect",
+    listener: (event: { device: WebUsbDevice }) => void
+  ): void;
+  removeEventListener(
+    type: "disconnect",
+    listener: (event: { device: WebUsbDevice }) => void
+  ): void;
+}
+
+export interface WebBleCharacteristic {
+  uuid: string;
+  properties: {
+    write?: boolean;
+    writeWithoutResponse?: boolean;
+  };
+  writeValueWithoutResponse?(value: BufferSource): Promise<void>;
+  writeValue(value: BufferSource): Promise<void>;
+}
+
+export interface WebBleService {
+  uuid: string;
+  getCharacteristics(): Promise<WebBleCharacteristic[]>;
+}
+
+export interface WebBleGattServer {
+  connected: boolean;
+  connect(): Promise<WebBleGattServer>;
+  disconnect(): void;
+  getPrimaryServices(): Promise<WebBleService[]>;
+}
+
+export interface WebBleDevice {
+  id: string;
+  name?: string;
+  gatt?: WebBleGattServer;
+  addEventListener(type: "gattserverdisconnected", listener: () => void): void;
+  removeEventListener(type: "gattserverdisconnected", listener: () => void): void;
+}
+
+export interface WebBleNavigator {
+  requestDevice(options: {
+    acceptAllDevices?: boolean;
+    filters?: Array<{ services?: string[]; namePrefix?: string }>;
+    optionalServices?: string[];
+  }): Promise<WebBleDevice>;
+}
+
+export type ConnectedPrinterState =
+  | {
+      kind: "usb";
+      name: string;
+      device: WebUsbDevice;
+      interfaceNumber: number;
+      endpointNumber: number;
+    }
+  | {
+      kind: "bluetooth";
+      name: string;
+      device: WebBleDevice;
+      characteristic: WebBleCharacteristic;
+    };
+
+export interface PrintableHuidToken {
+  billNo: string;
+  tokenDate: string;
+  customerName: string;
+  licenceNo: string;
+  noOfItems: number;
+  totalWeight: number;
+  boxNo: string;
+  delivery: boolean;
+  createdAtMs?: number;
+}
+
+// Common GATT service & characteristic UUIDs used by 58mm/80mm BLE ESC/POS printers
+const KNOWN_BLE_PRINTER_SERVICES = [
+  "000018f0-0000-1000-8000-00805f9b34fb",
+  "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+  "0000ff00-0000-1000-8000-00805f9b34fb",
+  "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+  "0000ffe0-0000-1000-8000-00805f9b34fb",
+  "0000ae30-0000-1000-8000-00805f9b34fb",
+  "0000fee7-0000-1000-8000-00805f9b34fb",
+];
+
+const PREFERRED_BLE_CHAR_PREFIXES = [
+  "00002af1",
+  "49535343-8841",
+  "0000ff02",
+  "bef8d6c9",
+  "0000ffe1",
+  "0000ae01",
+];
+
+export function getWebUsbApi(): WebUsbNavigator | null {
+  if (typeof navigator === "undefined" || !("usb" in navigator)) return null;
+  return (navigator as unknown as { usb: WebUsbNavigator }).usb;
+}
+
+export function getWebBluetoothApi(): WebBleNavigator | null {
+  if (typeof navigator === "undefined" || !("bluetooth" in navigator)) return null;
+  return (navigator as unknown as { bluetooth: WebBleNavigator }).bluetooth;
+}
+
+export async function requestAndConnectUsbPrinter(): Promise<ConnectedPrinterState> {
+  const usb = getWebUsbApi();
+  if (!usb) {
+    throw new Error(
+      "WebUSB is not supported in this browser. Use Chrome or Edge over HTTPS / localhost."
+    );
+  }
+
+  const device = await usb.requestDevice({ filters: [] });
+  await device.open();
+
+  if (device.configuration === null) {
+    await device.selectConfiguration(1);
+  }
+
+  const config = device.configuration;
+  if (!config || config.interfaces.length === 0) {
+    throw new Error("No USB interfaces exposed by selected printer.");
+  }
+
+  // Prefer USB Printer Class (7), fallback to first interface with an OUT endpoint
+  let targetInterface: WebUsbInterface | undefined;
+  let targetEndpoint: WebUsbOutEndpoint | undefined;
+
+  for (const iface of config.interfaces) {
+    const outEp = iface.alternate.endpoints.find((ep) => ep.direction === "out");
+    if (iface.alternate.interfaceClass === 7 && outEp) {
+      targetInterface = iface;
+      targetEndpoint = outEp;
+      break;
+    }
+    if (!targetInterface && outEp) {
+      targetInterface = iface;
+      targetEndpoint = outEp;
+    }
+  }
+
+  if (!targetInterface || !targetEndpoint) {
+    throw new Error("Could not find a printable USB OUT endpoint on this device.");
+  }
+
+  await device.claimInterface(targetInterface.interfaceNumber);
+
+  const label =
+    [device.manufacturerName, device.productName]
+      .filter(Boolean)
+      .join(" ")
+      .trim() || "USB Thermal Printer";
+
+  return {
+    kind: "usb",
+    name: label,
+    device,
+    interfaceNumber: targetInterface.interfaceNumber,
+    endpointNumber: targetEndpoint.endpointNumber,
+  };
+}
+
+export async function requestAndConnectBluetoothPrinter(): Promise<ConnectedPrinterState> {
+  const bluetooth = getWebBluetoothApi();
+  if (!bluetooth) {
+    throw new Error(
+      "Web Bluetooth is not supported in this browser. Use Chrome or Edge over HTTPS / localhost."
+    );
+  }
+
+  const device = await bluetooth.requestDevice({
+    acceptAllDevices: true,
+    optionalServices: KNOWN_BLE_PRINTER_SERVICES,
+  });
+
+  if (!device.gatt) {
+    throw new Error("Selected Bluetooth device does not support GATT.");
+  }
+
+  const server = await device.gatt.connect();
+  const services = await server.getPrimaryServices();
+
+  let selectedChar: WebBleCharacteristic | null = null;
+  let fallbackChar: WebBleCharacteristic | null = null;
+
+  for (const service of services) {
+    const chars = await service.getCharacteristics();
+    for (const ch of chars) {
+      const canWrite =
+        Boolean(ch.properties.writeWithoutResponse) ||
+        Boolean(ch.properties.write);
+      if (!canWrite) continue;
+
+      const uuidLower = ch.uuid.toLowerCase();
+      if (PREFERRED_BLE_CHAR_PREFIXES.some((p) => uuidLower.startsWith(p))) {
+        selectedChar = ch;
+        break;
+      }
+      if (!fallbackChar) {
+        fallbackChar = ch;
+      }
+    }
+    if (selectedChar) break;
+  }
+
+  const characteristic = selectedChar ?? fallbackChar;
+  if (!characteristic) {
+    server.disconnect();
+    throw new Error(
+      "No writable thermal print GATT characteristic found on this Bluetooth device."
+    );
+  }
+
+  return {
+    kind: "bluetooth",
+    name: device.name?.trim() || "Bluetooth Thermal Printer",
+    device,
+    characteristic,
+  };
+}
+
+export async function writeEscPosToPrinter(
+  printer: ConnectedPrinterState,
+  data: Uint8Array
+): Promise<void> {
+  if (printer.kind === "usb") {
+    const chunkSize = 4096;
+    for (let offset = 0; offset < data.length; offset += chunkSize) {
+      const slice = data.slice(offset, offset + chunkSize);
+      const buffer = slice.buffer.slice(
+        slice.byteOffset,
+        slice.byteOffset + slice.byteLength
+      );
+      await printer.device.transferOut(printer.endpointNumber, buffer);
+    }
+    return;
+  }
+
+  if (!printer.device.gatt?.connected) {
+    await printer.device.gatt?.connect();
+  }
+
+  // Keep BLE MTU payload conservative (20 bytes safe across all BLE thermal printers)
+  const bleChunkSize = 20;
+  for (let offset = 0; offset < data.length; offset += bleChunkSize) {
+    const slice = data.slice(offset, offset + bleChunkSize);
+    const buffer = slice.buffer.slice(
+      slice.byteOffset,
+      slice.byteOffset + slice.byteLength
+    );
+    if (
+      printer.characteristic.properties.writeWithoutResponse &&
+      typeof printer.characteristic.writeValueWithoutResponse === "function"
+    ) {
+      await printer.characteristic.writeValueWithoutResponse(buffer);
+    } else {
+      await printer.characteristic.writeValue(buffer);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 12));
+  }
+}
+
+function encodeAscii(text: string): number[] {
+  const bytes: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      bytes.push(code);
+    } else if (code === 0x0a) {
+      bytes.push(0x0a);
+    } else {
+      bytes.push(0x20);
+    }
+  }
+  return bytes;
+}
+
+function padTwoCols(left: string, right: string, width = 42): string {
+  const l = left.trimEnd();
+  const r = right.trimStart();
+  if (l.length + r.length + 1 <= width) {
+    return `${l}${" ".repeat(width - l.length - r.length)}${r}`;
+  }
+  return `${l.slice(0, Math.max(1, width - r.length - 1))} ${r}`;
+}
+
+export function formatTokenDateDisplay(isoDate: string): string {
+  if (!isoDate) return "";
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  const dateObj = new Date(parts[0], parts[1] - 1, parts[2]);
+  const day = String(dateObj.getDate()).padStart(2, "0");
+  const monthNames = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  return `${day}-${monthNames[dateObj.getMonth()]}-${dateObj.getFullYear()}`;
+}
+
+export function formatTokenTimeDisplay(timestampMs?: number): string {
+  const dateObj = timestampMs ? new Date(timestampMs) : new Date();
+  let hours = dateObj.getHours();
+  const minutes = String(dateObj.getMinutes()).padStart(2, "0");
+  const seconds = String(dateObj.getSeconds()).padStart(2, "0");
+  const ampm = hours >= 12 ? "PM" : "AM";
+  hours = hours % 12;
+  if (hours === 0) hours = 12;
+  return `${String(hours).padStart(2, "0")}:${minutes}:${seconds} ${ampm}`;
+}
+
+async function imageUrlToEscPosRaster(logoUrl: string): Promise<number[]> {
+  if (!logoUrl || typeof document === "undefined") return [];
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = "anonymous";
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Logo load failed"));
+      el.src = logoUrl;
+    });
+
+    const targetWidth = 88; // divisible by 8, compact monochrome thermal logo
+    const scale = targetWidth / Math.max(1, img.width);
+    const height = Math.max(16, Math.min(88, Math.round(img.height * scale)));
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return [];
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, targetWidth, height);
+    ctx.drawImage(img, 0, 0, targetWidth, height);
+
+    const imageData = ctx.getImageData(0, 0, targetWidth, height).data;
+    const widthBytes = targetWidth / 8;
+    const raster: number[] = [
+      0x1b,
+      0x61,
+      0x01, // Center align logo
+      0x1d,
+      0x76,
+      0x30,
+      0x00,
+      widthBytes & 0xff,
+      (widthBytes >> 8) & 0xff,
+      height & 0xff,
+      (height >> 8) & 0xff,
+    ];
+
+    for (let y = 0; y < height; y += 1) {
+      for (let bx = 0; bx < widthBytes; bx += 1) {
+        let byteVal = 0;
+        for (let bit = 0; bit < 8; bit += 1) {
+          const x = bx * 8 + bit;
+          const idx = (y * targetWidth + x) * 4;
+          const r = imageData[idx];
+          const g = imageData[idx + 1];
+          const b = imageData[idx + 2];
+          const alpha = imageData[idx + 3];
+          const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+          const isBlack = alpha > 80 && luminance < 165;
+          if (isBlack) {
+            byteVal |= 1 << (7 - bit);
+          }
+        }
+        raster.push(byteVal);
+      }
+    }
+
+    raster.push(0x0a);
+    return raster;
+  } catch {
+    return [];
+  }
+}
+
+export async function buildHuidTokenEscPosPayload(
+  token: PrintableHuidToken,
+  businessInfo: BusinessInfoSettings,
+  copies = 2
+): Promise<Uint8Array> {
+  const LINE_WIDTH = 42;
+  const singleRule = `${"-".repeat(LINE_WIDTH)}\n`;
+  const doubleRule = `${"=".repeat(LINE_WIDTH)}\n`;
+
+  const title = (businessInfo.companyName || "SSAHC TEST CERTIFICATE")
+    .trim()
+    .toUpperCase();
+  const phone = businessInfo.phone?.trim();
+  const formattedDate = formatTokenDateDisplay(token.tokenDate);
+  const formattedTime = formatTokenTimeDisplay(token.createdAtMs);
+  const logoBytes = await imageUrlToEscPosRaster(businessInfo.logoUrl);
+
+  const bytes: number[] = [];
+  const pushText = (txt: string) => bytes.push(...encodeAscii(txt));
+  const pushCmd = (...cmd: number[]) => bytes.push(...cmd);
+
+  const totalCopies = Math.max(1, copies);
+  for (let c = 0; c < totalCopies; c += 1) {
+    // Initialize printer + normal font
+    pushCmd(0x1b, 0x40);
+
+    if (logoBytes.length > 0) {
+      bytes.push(...logoBytes);
+    }
+
+    // Centered Header Block matching photo
+    pushCmd(0x1b, 0x61, 0x01); // Center
+    pushCmd(0x1b, 0x45, 0x01); // Bold ON
+    pushText(`${title}\n`);
+    pushCmd(0x1b, 0x45, 0x00); // Bold OFF
+    if (phone) {
+      pushText(`Phone: ${phone}\n`);
+    }
+    pushCmd(0x1b, 0x2d, 0x01); // Underline ON
+    pushCmd(0x1b, 0x45, 0x01); // Bold ON
+    pushText("FOR HUID TOKEN\n");
+    pushCmd(0x1b, 0x45, 0x00); // Bold OFF
+    pushCmd(0x1b, 0x2d, 0x00); // Underline OFF
+
+    pushCmd(0x1b, 0x61, 0x00); // Left align
+    pushText(singleRule);
+
+    // Date right-aligned
+    pushCmd(0x1b, 0x61, 0x02); // Right align
+    pushText(`DATE: ${formattedDate}\n`);
+
+    // Token No + Time row
+    pushCmd(0x1b, 0x61, 0x00); // Left align
+    pushCmd(0x1b, 0x45, 0x01); // Bold ON
+    pushText(padTwoCols(`Token No: ${token.billNo}`, formattedTime, LINE_WIDTH) + "\n");
+    pushCmd(0x1b, 0x45, 0x00); // Bold OFF
+
+    pushText(doubleRule);
+
+    // Customer & BIS Licence
+    pushCmd(0x1b, 0x45, 0x01);
+    pushText(`Customer :    ${token.customerName.toUpperCase()}\n`);
+    pushCmd(0x1b, 0x45, 0x00);
+    if (token.licenceNo) {
+      pushText(`BIS Licence : ${token.licenceNo}\n`);
+    }
+
+    pushText(singleRule);
+
+    // Items, Weight, Box No
+    pushText(`Tot.Pcs :      ${token.noOfItems}\n`);
+    pushText(`Tot. Weight :  ${Number(token.totalWeight || 0).toFixed(2)}\n`);
+    pushText(`Box No :       ${token.boxNo || "-"}\n`);
+    if (token.delivery) {
+      pushText(`Delivery :     Yes\n`);
+    }
+
+    pushText(doubleRule);
+
+    // Feed & partial cut per copy
+    pushCmd(0x1b, 0x64, 0x04); // Feed 4 lines
+    pushCmd(0x1d, 0x56, 0x42, 0x00); // Partial cut (GS V 66 0)
+  }
+
+  return new Uint8Array(bytes);
+}
+
+export function buildEscPosTestPrintPayload(printerName: string): Uint8Array {
+  const bytes: number[] = [];
+  const pushText = (txt: string) => bytes.push(...encodeAscii(txt));
+  const pushCmd = (...cmd: number[]) => bytes.push(...cmd);
+
+  pushCmd(0x1b, 0x40);
+  pushCmd(0x1b, 0x61, 0x01);
+  pushCmd(0x1b, 0x45, 0x01);
+  pushText("SS HALMARK\n");
+  pushCmd(0x1b, 0x45, 0x00);
+  pushText("Thermal Printer Connected\n");
+  pushText(`Device: ${printerName}\n`);
+  pushText("--------------------------------\n");
+  pushText("ESC/POS Connection Verified\n");
+  pushCmd(0x1b, 0x64, 0x04);
+  pushCmd(0x1d, 0x56, 0x42, 0x00);
+
+  return new Uint8Array(bytes);
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+export function openBrowserHuidThermalPrint(
+  token: PrintableHuidToken,
+  businessInfo: BusinessInfoSettings,
+  copies = 2
+): void {
+  if (typeof document === "undefined") return;
+
+  const title = escapeHtml(
+    (businessInfo.companyName || "SSAHC TEST CERTIFICATE").trim().toUpperCase()
+  );
+  const phone = escapeHtml(businessInfo.phone?.trim() || "");
+  const formattedDate = escapeHtml(formatTokenDateDisplay(token.tokenDate));
+  const formattedTime = escapeHtml(formatTokenTimeDisplay(token.createdAtMs));
+  const billNo = escapeHtml(token.billNo);
+  const customerName = escapeHtml(token.customerName.toUpperCase());
+  const licenceNo = escapeHtml(token.licenceNo || "—");
+  const totPcs = String(token.noOfItems ?? 0);
+  const totWeight = Number(token.totalWeight || 0).toFixed(2);
+  const boxNo = escapeHtml(token.boxNo || "—");
+  const logoHtml = businessInfo.logoUrl
+    ? `<img src="${escapeHtml(businessInfo.logoUrl)}" alt="Logo" class="logo" />`
+    : `<div class="logo-fallback">SS</div>`;
+
+  const copyBlock = `
+    <div class="slip">
+      <div class="header-row">
+        <div class="logo-wrap">${logoHtml}</div>
+        <div class="title-wrap">
+          <div class="company">${title}</div>
+          ${phone ? `<div class="phone">Phone: ${phone}</div>` : ""}
+          <div class="subtitle">FOR HUID TOKEN</div>
+        </div>
+      </div>
+
+      <div class="rule-single"></div>
+
+      <div class="date-row">DATE: ${formattedDate}</div>
+      <div class="token-row">
+        <span class="token-no">Token No: &nbsp;<strong>${billNo}</strong></span>
+        <span class="time-val">${formattedTime}</span>
+      </div>
+
+      <div class="rule-double"></div>
+
+      <div class="meta-row">
+        <span class="meta-label">Customer :</span>
+        <span class="meta-val strong">${customerName}</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-label">BIS Licence :</span>
+        <span class="meta-val">${licenceNo}</span>
+      </div>
+
+      <div class="rule-single"></div>
+
+      <div class="detail-row">
+        <span class="detail-label">Tot.Pcs :</span>
+        <span class="detail-val">${totPcs}</span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">Tot. Weight :</span>
+        <span class="detail-val">${totWeight}</span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">Box No :</span>
+        <span class="detail-val">${boxNo}</span>
+      </div>
+      ${
+        token.delivery
+          ? `<div class="detail-row"><span class="detail-label">Delivery :</span><span class="detail-val">Yes</span></div>`
+          : ""
+      }
+
+      <div class="rule-double" style="margin-top: 8px;"></div>
+    </div>
+  `;
+
+  const slipsHtml = Array.from({ length: Math.max(1, copies) })
+    .map((_, idx) =>
+      idx === 0
+        ? copyBlock
+        : `<div class="cut-gap"></div>${copyBlock}`
+    )
+    .join("");
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>HUID Token ${billNo}</title>
+<style>
+  @page {
+    size: 80mm auto;
+    margin: 3mm 4mm;
+  }
+  * {
+    box-sizing: border-box;
+    font-family: Arial, Helvetica, sans-serif;
+    color: #111;
+  }
+  body {
+    margin: 0;
+    padding: 0;
+    width: 72mm;
+    background: #fff;
+  }
+  .slip {
+    padding: 4px 2px 6px;
+  }
+  .cut-gap {
+    margin: 12px 0;
+    border-top: 1px dashed #999;
+    page-break-before: always;
+  }
+  .header-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+  .logo-wrap {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .logo {
+    max-width: 44px;
+    max-height: 44px;
+    object-fit: contain;
+  }
+  .logo-fallback {
+    width: 38px;
+    height: 38px;
+    border: 1.5px solid #222;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .title-wrap {
+    flex: 1;
+    text-align: center;
+  }
+  .company {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .phone {
+    font-size: 11px;
+    margin-top: 1px;
+  }
+  .subtitle {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-decoration: underline;
+    margin-top: 2px;
+  }
+  .rule-single {
+    border-top: 1px solid #333;
+    margin: 4px 0;
+  }
+  .rule-double {
+    border-top: 3px double #222;
+    margin: 4px 0;
+  }
+  .date-row {
+    text-align: right;
+    font-size: 11px;
+    margin-bottom: 2px;
+  }
+  .token-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 13px;
+    margin: 2px 0 4px;
+  }
+  .token-no strong {
+    font-size: 16px;
+  }
+  .time-val {
+    font-size: 11px;
+  }
+  .meta-row,
+  .detail-row {
+    display: flex;
+    align-items: baseline;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .meta-label,
+  .detail-label {
+    width: 96px;
+    flex-shrink: 0;
+  }
+  .meta-val.strong {
+    font-weight: 700;
+  }
+</style>
+</head>
+<body>
+${slipsHtml}
+</body>
+</html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+
+  const docRef = iframe.contentWindow?.document;
+  if (!docRef || !iframe.contentWindow) {
+    iframe.remove();
+    return;
+  }
+
+  docRef.open();
+  docRef.write(html);
+  docRef.close();
+
+  const triggerPrint = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      setTimeout(() => {
+        iframe.remove();
+      }, 1500);
+    }
+  };
+
+  setTimeout(triggerPrint, 250);
+}
