@@ -114,10 +114,18 @@ function mapDocToRegisterRow(
 
 async function fetchReceiptsInRange(
   fromDate: string,
-  toDate: string
+  toDate: string,
+  groupName = "All Ledgers",
+  ledgerId = ""
 ): Promise<RegisterReceiptRow[]> {
   const colRef = collection(db, "receipts");
   const constraints: QueryConstraint[] = [];
+  if (groupName && groupName !== "All Ledgers") {
+    constraints.push(where("groupName", "==", groupName));
+  }
+  if (ledgerId) {
+    constraints.push(where("ledgerId", "==", ledgerId));
+  }
   if (fromDate) constraints.push(where("entryDate", ">=", fromDate));
   if (toDate) constraints.push(where("entryDate", "<=", toDate));
   constraints.push(orderBy("entryDate", "desc"));
@@ -199,7 +207,12 @@ export function ReceiptRegisterModule() {
     };
   }, [toast]);
 
-  const loadRange = async (nextFrom: string, nextTo: string) => {
+  const loadRange = async (
+    nextFrom: string,
+    nextTo: string,
+    nextGroup = groupName,
+    nextLedgerId = ledgerId
+  ) => {
     if (nextFrom && nextTo && nextFrom > nextTo) {
       toast.error("From date cannot be later than To date.");
       return;
@@ -207,7 +220,12 @@ export function ReceiptRegisterModule() {
 
     setIsFetchingRange(true);
     try {
-      const rows = await fetchReceiptsInRange(nextFrom, nextTo);
+      const rows = await fetchReceiptsInRange(
+        nextFrom,
+        nextTo,
+        nextGroup,
+        nextLedgerId
+      );
       setRawRows(rows);
     } catch (err) {
       toast.error(
@@ -241,15 +259,23 @@ export function ReceiptRegisterModule() {
   const handleGroupChange = (nextGroup: string) => {
     const resolved = nextGroup || "All Ledgers";
     setGroupName(resolved);
+    let nextLedgerId = ledgerId;
     if (ledgerId && resolved !== "All Ledgers") {
       const selectedCust = customers.find((c) => c.id === ledgerId);
       if (
         selectedCust &&
         selectedCust.category.toLowerCase() !== resolved.toLowerCase()
       ) {
+        nextLedgerId = "";
         setLedgerId("");
       }
     }
+    void loadRange(fromDate, toDate, resolved, nextLedgerId);
+  };
+
+  const handleLedgerChange = (nextLedgerId: string) => {
+    setLedgerId(nextLedgerId);
+    void loadRange(fromDate, toDate, groupName, nextLedgerId);
   };
 
   const handleResetFilters = () => {
@@ -258,7 +284,7 @@ export function ReceiptRegisterModule() {
     setLedgerId("");
     setFromDate(today);
     setToDate(today);
-    void loadRange(today, today);
+    void loadRange(today, today, "All Ledgers", "");
     toast.info("Filters reset to today.");
   };
 
@@ -430,7 +456,7 @@ export function ReceiptRegisterModule() {
                 id="rr-ledger"
                 ariaLabel="Ledger Name"
                 value={ledgerId}
-                onChange={setLedgerId}
+                onChange={handleLedgerChange}
                 options={ledgerOptions}
                 placeholder="All Ledgers"
                 searchPlaceholder="Search ledger / customer..."

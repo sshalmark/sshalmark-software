@@ -101,29 +101,48 @@ type LedgerMode = "customer" | "cash-customer";
 
 async function fetchCustomerEntries(
   customerId: string,
-  mode: LedgerMode
+  mode: LedgerMode,
+  toDate: string
 ): Promise<RawLedgerEntry[]> {
   if (mode === "cash-customer") {
     const [cbSnap, rcSnap, crSnap] = await Promise.all([
       serverGetDocs(
-        query(
-          collection(db, "cashBills"),
-          where("customerId", "==", customerId)
-        ),
+        toDate
+          ? query(
+              collection(db, "cashBills"),
+              where("customerId", "==", customerId),
+              where("billDate", "<=", toDate)
+            )
+          : query(
+              collection(db, "cashBills"),
+              where("customerId", "==", customerId)
+            ),
         "cashBills:cashLedger"
       ),
       serverGetDocs(
-        query(
-          collection(db, "receipts"),
-          where("ledgerId", "==", customerId)
-        ),
+        toDate
+          ? query(
+              collection(db, "receipts"),
+              where("ledgerId", "==", customerId),
+              where("entryDate", "<=", toDate)
+            )
+          : query(
+              collection(db, "receipts"),
+              where("ledgerId", "==", customerId)
+            ),
         "receipts:cashLedger"
       ),
       serverGetDocs(
-        query(
-          collection(db, "cashReceipts"),
-          where("customerId", "==", customerId)
-        ),
+        toDate
+          ? query(
+              collection(db, "cashReceipts"),
+              where("customerId", "==", customerId),
+              where("entryDate", "<=", toDate)
+            )
+          : query(
+              collection(db, "cashReceipts"),
+              where("customerId", "==", customerId)
+            ),
         "cashReceipts:cashLedger"
       ),
     ]);
@@ -199,25 +218,55 @@ async function fetchCustomerEntries(
 
   const [hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
     serverGetDocs(
-      query(
-        collection(db, "hallmarkingBills"),
-        where("partyId", "==", customerId)
-      ),
+      toDate
+        ? query(
+            collection(db, "hallmarkingBills"),
+            where("partyId", "==", customerId),
+            where("billDate", "<=", toDate)
+          )
+        : query(
+            collection(db, "hallmarkingBills"),
+            where("partyId", "==", customerId)
+          ),
       "hallmarkingBills:ledger"
     ),
     serverGetDocs(
-      query(
-        collection(db, "testCertificateBills"),
-        where("partyId", "==", customerId)
-      ),
+      toDate
+        ? query(
+            collection(db, "testCertificateBills"),
+            where("partyId", "==", customerId),
+            where("billDate", "<=", toDate)
+          )
+        : query(
+            collection(db, "testCertificateBills"),
+            where("partyId", "==", customerId)
+          ),
       "testCertificateBills:ledger"
     ),
     serverGetDocs(
-      query(collection(db, "cashBills"), where("customerId", "==", customerId)),
+      toDate
+        ? query(
+            collection(db, "cashBills"),
+            where("customerId", "==", customerId),
+            where("billDate", "<=", toDate)
+          )
+        : query(
+            collection(db, "cashBills"),
+            where("customerId", "==", customerId)
+          ),
       "cashBills:ledger"
     ),
     serverGetDocs(
-      query(collection(db, "receipts"), where("ledgerId", "==", customerId)),
+      toDate
+        ? query(
+            collection(db, "receipts"),
+            where("ledgerId", "==", customerId),
+            where("entryDate", "<=", toDate)
+          )
+        : query(
+            collection(db, "receipts"),
+            where("ledgerId", "==", customerId)
+          ),
       "receipts:ledger"
     ),
   ]);
@@ -374,14 +423,21 @@ export function CustomerLedgerModule({
     };
   }, [toast]);
 
-  const loadLedgerForCustomer = async (selectedCustomerId: string) => {
+  const loadLedgerForCustomer = async (
+    selectedCustomerId: string,
+    effectiveToDate = toDate
+  ) => {
     if (!selectedCustomerId) {
       setRawEntries([]);
       return;
     }
     setIsLoadingLedger(true);
     try {
-      const list = await fetchCustomerEntries(selectedCustomerId, mode);
+      const list = await fetchCustomerEntries(
+        selectedCustomerId,
+        mode,
+        effectiveToDate
+      );
       setRawEntries(list);
     } catch (err) {
       toast.error(

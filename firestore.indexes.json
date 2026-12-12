@@ -1,0 +1,249 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "hallmarkingBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "partyId", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "hallmarkingBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "partyId", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "partyId", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "partyId", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "customerId", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "customerId", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "paymentType", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashBills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "customerId", "order": "ASCENDING" },
+        { "fieldPath": "paymentType", "order": "ASCENDING" },
+        { "fieldPath": "billDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "receipts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ledgerId", "order": "ASCENDING" },
+        { "fieldPath": "entryDate", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "receipts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ledgerId", "order": "ASCENDING" },
+        { "fieldPath": "entryDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "receipts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "groupName", "order": "ASCENDING" },
+        { "fieldPath": "entryDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "receipts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "groupName", "order": "ASCENDING" },
+        { "fieldPath": "ledgerId", "order": "ASCENDING" },
+        { "fieldPath": "entryDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashReceipts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "customerId", "order": "ASCENDING" },
+        { "fieldPath": "entryDate", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashReceipts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "customerId", "order": "ASCENDING" },
+        { "fieldPath": "entryDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "customers",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "name", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "hallmarkingBills",
+      "fieldPath": "items",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hallmarkingBills",
+      "fieldPath": "bankDetails",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hallmarkingBills",
+      "fieldPath": "businessInfo",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hallmarkingBills",
+      "fieldPath": "inWords",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hallmarkingBills",
+      "fieldPath": "narration",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hallmarkingBills",
+      "fieldPath": "address",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "fieldPath": "businessInfo",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "fieldPath": "inWords",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "fieldPath": "narration",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "fieldPath": "address",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "testCertificateBills",
+      "fieldPath": "logoMarkNote",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashBills",
+      "fieldPath": "inWords",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashBills",
+      "fieldPath": "narration",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashBills",
+      "fieldPath": "cancelReason",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashBills",
+      "fieldPath": "boxNo",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "address",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "bisLicensee",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "mobileNo",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "mobileNo2",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "phoneNo",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "gstin",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "customers",
+      "fieldPath": "idProofNumber",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "receipts",
+      "fieldPath": "description",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "receipts",
+      "fieldPath": "accountNo",
+      "indexes": []
+    }
+  ]
+}
+

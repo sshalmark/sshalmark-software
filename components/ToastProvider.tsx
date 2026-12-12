@@ -12,6 +12,7 @@ import {
 } from "react";
 import {
   AlertCircleIcon,
+  ArrowRightIcon,
   CheckCircleIcon,
   CloseIcon,
   InfoCircleIcon,
@@ -23,6 +24,8 @@ interface ToastItem {
   id: string;
   variant: ToastVariant;
   message: string;
+  actionUrl?: string;
+  actionLabel?: string;
 }
 
 interface ToastContextValue {
@@ -59,6 +62,38 @@ const TOAST_STYLES: Record<
   },
 };
 
+function parseToastMessage(raw: string): {
+  message: string;
+  actionUrl?: string;
+  actionLabel?: string;
+} {
+  const urlMatch = raw.match(/https:\/\/[^\s)"']+/);
+  if (!urlMatch) {
+    return { message: raw };
+  }
+
+  const url = urlMatch[0];
+  const isFirebaseIndexLink =
+    url.includes("console.firebase.google.com") &&
+    (raw.toLowerCase().includes("index") || url.includes("indexes"));
+
+  const stripped = raw
+    .replace(url, "")
+    .replace(/\s*You can create it here:\s*/i, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return {
+    message:
+      stripped ||
+      (isFirebaseIndexLink
+        ? "This query requires a Firebase Firestore index."
+        : raw),
+    actionUrl: url,
+    actionLabel: isFirebaseIndexLink ? "Create Index in Firebase" : "Open Link",
+  };
+}
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -73,16 +108,28 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const showToast = useCallback(
-    (variant: ToastVariant, message: string) => {
-      const clean = message.trim();
+    (variant: ToastVariant, rawMessage: string) => {
+      const clean = rawMessage.trim();
       if (!clean) return;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const parsed = parseToastMessage(clean);
 
-      setToasts((prev) => [...prev.slice(-3), { id, variant, message: clean }]);
+      setToasts((prev) => [
+        ...prev.slice(-3),
+        {
+          id,
+          variant,
+          message: parsed.message,
+          actionUrl: parsed.actionUrl,
+          actionLabel: parsed.actionLabel,
+        },
+      ]);
 
+      // Keep action-link errors visible longer so the user has time to click
+      const durationMs = parsed.actionUrl ? 20000 : 3600;
       timersRef.current[id] = setTimeout(() => {
         dismissToast(id);
-      }, 3600);
+      }, durationMs);
     },
     [dismissToast]
   );
@@ -114,7 +161,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         aria-live="polite"
         aria-atomic="true"
-        className="pointer-events-none fixed left-1/2 top-4 z-[100] flex w-full max-w-md -translate-x-1/2 flex-col items-center gap-2 px-4 print:hidden"
+        className="pointer-events-none fixed left-1/2 top-4 z-[100] flex w-full max-w-lg -translate-x-1/2 flex-col items-center gap-2 px-4 print:hidden"
       >
         {toasts.map((toast) => {
           const style = TOAST_STYLES[toast.variant];
@@ -122,10 +169,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div
               key={toast.id}
               role="status"
-              className={`pointer-events-auto flex w-full items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-[12.5px] font-medium transition-all ${style.card}`}
+              className={`pointer-events-auto flex w-full items-start justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-[12.5px] font-medium transition-all ${style.card}`}
             >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className={`shrink-0 ${style.iconWrap}`}>
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <span className={`mt-0.5 shrink-0 ${style.iconWrap}`}>
                   {toast.variant === "success" ? (
                     <CheckCircleIcon className="h-4 w-4" />
                   ) : toast.variant === "error" ? (
@@ -134,7 +181,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                     <InfoCircleIcon className="h-4 w-4" />
                   )}
                 </span>
-                <span className="break-words leading-snug">{toast.message}</span>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="break-words leading-snug">{toast.message}</p>
+                  {toast.actionUrl && (
+                    <a
+                      href={toast.actionUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded border border-[#dc2626]/30 bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#b91c1c] transition-colors hover:bg-[#fee2e2]"
+                    >
+                      <span>{toast.actionLabel}</span>
+                      <ArrowRightIcon className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
               </div>
 
               <button

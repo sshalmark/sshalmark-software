@@ -122,10 +122,12 @@ function mapDocToRegRow(
 
 async function fetchTestCertBillsInRange(
   fromDate: string,
-  toDate: string
+  toDate: string,
+  partyId = ""
 ): Promise<TestCertBillRegRow[]> {
   const colRef = collection(db, "testCertificateBills");
   const constraints: QueryConstraint[] = [];
+  if (partyId) constraints.push(where("partyId", "==", partyId));
   if (fromDate) constraints.push(where("billDate", ">=", fromDate));
   if (toDate) constraints.push(where("billDate", "<=", toDate));
   constraints.push(orderBy("billDate", "desc"));
@@ -209,7 +211,11 @@ export function TestCertificateBillRegisterModule() {
     };
   }, [toast]);
 
-  const loadRange = async (nextFrom: string, nextTo: string) => {
+  const loadRange = async (
+    nextFrom: string,
+    nextTo: string,
+    nextPartyId = selectedCustomerId
+  ) => {
     if (nextFrom && nextTo && nextFrom > nextTo) {
       toast.error("From date cannot be later than To date.");
       return;
@@ -217,7 +223,7 @@ export function TestCertificateBillRegisterModule() {
 
     setIsFetchingRange(true);
     try {
-      const rows = await fetchTestCertBillsInRange(nextFrom, nextTo);
+      const rows = await fetchTestCertBillsInRange(nextFrom, nextTo, nextPartyId);
       setRawRows(rows);
     } catch (err) {
       toast.error(
@@ -248,8 +254,13 @@ export function TestCertificateBillRegisterModule() {
     void loadRange(fromDate, nextTo);
   };
 
+  const handleCustomerFilterChange = (nextCustomerId: string) => {
+    setSelectedCustomerId(nextCustomerId);
+    void loadRange(fromDate, toDate, nextCustomerId);
+  };
+
   const handleShow = () => {
-    void loadRange(fromDate, toDate);
+    void loadRange(fromDate, toDate, selectedCustomerId);
   };
 
   const handleResetFilters = () => {
@@ -258,7 +269,7 @@ export function TestCertificateBillRegisterModule() {
     setToDate(today);
     setSelectedCustomerId("");
     setSelectedOperator("");
-    void loadRange(today, today);
+    void loadRange(today, today, "");
     toast.info("Filters reset to today.");
   };
 
@@ -482,7 +493,7 @@ export function TestCertificateBillRegisterModule() {
                 id="tcbr-customer"
                 ariaLabel="Customer"
                 value={selectedCustomerId}
-                onChange={setSelectedCustomerId}
+                onChange={handleCustomerFilterChange}
                 options={customerOptions}
                 placeholder="All Customers"
                 searchPlaceholder="Search customer..."

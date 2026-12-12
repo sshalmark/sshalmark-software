@@ -23,11 +23,15 @@ import {
   type BusinessInfoSettings,
   type GstSettings,
 } from "@/lib/settings";
-import { SubMenuIcon } from "@/components/Icons";
+import {
+  checkAllFirestoreIndexes,
+  type IndexProbeResult,
+} from "@/lib/firestoreIndexesCheck";
+import { ArrowRightIcon, SubMenuIcon } from "@/components/Icons";
 import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
 
-type SettingsTabId = "info" | "gst" | "bank";
+type SettingsTabId = "info" | "gst" | "bank" | "indexes";
 
 const TABS: Array<{ id: SettingsTabId; label: string; description: string }> = [
   {
@@ -44,6 +48,11 @@ const TABS: Array<{ id: SettingsTabId; label: string; description: string }> = [
     id: "bank",
     label: "Bank Details",
     description: "Bank account & UPI details displayed in Hallmarking Bill and A4 print",
+  },
+  {
+    id: "indexes",
+    label: "Firebase Indexes",
+    description: "Check composite indexes and open direct 1-click Firebase Console creation links",
   },
 ];
 
@@ -62,6 +71,9 @@ export function SettingsModule() {
   const [isSaving, setIsSaving] = useState(false);
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [logoPreviewUrl, setLogoPreviewUrl] = useState("");
+  const [indexResults, setIndexResults] = useState<IndexProbeResult[]>([]);
+  const [isCheckingIndexes, setIsCheckingIndexes] = useState(false);
+  const [hasCheckedIndexes, setHasCheckedIndexes] = useState(false);
 
   const firstInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -103,8 +115,37 @@ export function SettingsModule() {
     };
   }, [toast]);
 
+  const runIndexCheck = async () => {
+    setIsCheckingIndexes(true);
+    try {
+      const results = await checkAllFirestoreIndexes();
+      setIndexResults(results);
+      setHasCheckedIndexes(true);
+      const missingCount = results.filter((r) => r.status === "missing").length;
+      if (missingCount === 0 && results.every((r) => r.status === "ready")) {
+        toast.success("All 15 Firebase composite indexes are enabled.");
+      } else if (missingCount > 0) {
+        toast.error(
+          `${missingCount} Firebase index${missingCount === 1 ? " is" : "es are"} missing. Use the Create Index links below.`
+        );
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to check Firebase indexes."
+      );
+    } finally {
+      setIsCheckingIndexes(false);
+    }
+  };
+
   const handleTabChange = (tabId: SettingsTabId) => {
     setActiveTab(tabId);
+    if (tabId === "indexes") {
+      if (!hasCheckedIndexes && !isCheckingIndexes) {
+        void runIndexCheck();
+      }
+      return;
+    }
     requestAnimationFrame(() => firstInputRef.current?.focus());
   };
 
@@ -753,7 +794,7 @@ export function SettingsModule() {
                   </button>
                 </div>
               </form>
-            ) : (
+            ) : activeTab === "bank" ? (
               <form
                 onSubmit={handleSaveBank}
                 onKeyDown={handleFormKeyDown}
@@ -913,6 +954,155 @@ export function SettingsModule() {
                   </button>
                 </div>
               </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="rounded border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[#52525b]">
+                      Total:{" "}
+                      <span className="font-medium text-[#171717]">
+                        {indexResults.length || 15}
+                      </span>
+                    </span>
+                    {hasCheckedIndexes && (
+                      <>
+                        <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 font-medium text-[#047857]">
+                          Enabled:{" "}
+                          {indexResults.filter((r) => r.status === "ready").length}
+                        </span>
+                        <span className="rounded border border-[#fecaca] bg-[#fef2f2] px-2.5 py-1 font-medium text-[#b91c1c]">
+                          Missing:{" "}
+                          {
+                            indexResults.filter((r) => r.status === "missing")
+                              .length
+                          }
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void runIndexCheck()}
+                    disabled={isCheckingIndexes}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-md bg-[#18a957] px-4 text-[12px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                  >
+                    {isCheckingIndexes
+                      ? "Checking Indexes..."
+                      : "Re-check All 15 Indexes"}
+                  </button>
+                </div>
+
+                <div className="overflow-hidden rounded-lg border border-[#e6e8eb]">
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[760px] border-collapse text-left">
+                      <thead>
+                        <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
+                          <th className="w-10 px-3 py-2 text-[11px] font-medium text-[#8b8d94]">
+                            #
+                          </th>
+                          <th className="border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
+                            Collection
+                          </th>
+                          <th className="border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
+                            Fields
+                          </th>
+                          <th className="border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
+                            Used For
+                          </th>
+                          <th className="w-28 border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
+                            Status
+                          </th>
+                          <th className="w-44 border-l border-[#f0f1f3] px-3 py-2 text-right text-[11.5px] font-medium text-[#27272a]">
+                            Firebase Action
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {isCheckingIndexes && indexResults.length === 0 ? (
+                          Array.from({ length: 5 }).map((_, idx) => (
+                            <tr
+                              key={`idx-skel-${idx}`}
+                              className="border-b border-[#f0f1f3] last:border-b-0"
+                            >
+                              <td className="px-3 py-2.5 text-[11.5px] text-[#a1a1aa]">
+                                {idx + 1}
+                              </td>
+                              {Array.from({ length: 5 }).map((__, colIdx) => (
+                                <td
+                                  key={`idx-skel-${idx}-${colIdx}`}
+                                  className="border-l border-[#f4f4f6] px-3 py-2.5"
+                                >
+                                  <div className="h-3.5 w-24 rounded bg-[#f4f4f5]" />
+                                </td>
+                              ))}
+                            </tr>
+                          ))
+                        ) : (
+                          indexResults.map((row, idx) => (
+                            <tr
+                              key={row.id}
+                              className="border-b border-[#f0f1f3] last:border-b-0 hover:bg-[#fafafa]"
+                            >
+                              <td className="px-3 py-2.5 text-[11.5px] text-[#8b8d94]">
+                                {idx + 1}
+                              </td>
+                              <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] font-medium text-[#171717]">
+                                {row.collectionName}
+                              </td>
+                              <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px] text-[#3f3f46]">
+                                {row.fieldsSummary}
+                              </td>
+                              <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px] text-[#52525b]">
+                                {row.usedFor}
+                              </td>
+                              <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11px]">
+                                {row.status === "ready" ? (
+                                  <span className="inline-flex rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 font-medium text-[#047857]">
+                                    Enabled
+                                  </span>
+                                ) : row.status === "missing" ? (
+                                  <span className="inline-flex rounded border border-[#fecaca] bg-[#fef2f2] px-2 py-0.5 font-medium text-[#b91c1c]">
+                                    Missing
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex rounded border border-[#fde68a] bg-[#fffbeb] px-2 py-0.5 font-medium text-[#92400e]">
+                                    Error
+                                  </span>
+                                )}
+                              </td>
+                              <td className="border-l border-[#f4f4f6] px-3 py-2 text-right">
+                                {row.createUrl ? (
+                                  <a
+                                    href={row.createUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded border border-[#fecaca] bg-[#fef2f2] px-2.5 py-1 text-[11.5px] font-medium text-[#b91c1c] transition-colors hover:bg-[#fee2e2]"
+                                  >
+                                    <span>Create Index</span>
+                                    <ArrowRightIcon className="h-3 w-3" />
+                                  </a>
+                                ) : row.status === "ready" ? (
+                                  <span className="text-[11.5px] text-[#6b7280]">
+                                    Ready
+                                  </span>
+                                ) : (
+                                  <span
+                                    title={row.errorMessage}
+                                    className="block max-w-[160px] truncate text-[11px] text-[#92400e]"
+                                  >
+                                    {row.errorMessage || "Check permissions"}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         </section>

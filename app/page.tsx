@@ -14,6 +14,12 @@ export default function HomePage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Link
+            href="/utilities/settings"
+            className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#171717]"
+          >
+            Settings &amp; Indexes
+          </Link>
           <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
             {NAVIGATION_MENU.length} Menus · {ALL_SUBMENU_ITEMS.length} Pages
           </span>

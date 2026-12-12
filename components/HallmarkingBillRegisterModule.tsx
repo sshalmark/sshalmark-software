@@ -134,10 +134,12 @@ function mapDocToRegRow(
 
 async function fetchBillsInRange(
   fromDate: string,
-  toDate: string
+  toDate: string,
+  partyId = ""
 ): Promise<HallmarkingBillRegRow[]> {
   const colRef = collection(db, "hallmarkingBills");
   const constraints: QueryConstraint[] = [];
+  if (partyId) constraints.push(where("partyId", "==", partyId));
   if (fromDate) constraints.push(where("billDate", ">=", fromDate));
   if (toDate) constraints.push(where("billDate", "<=", toDate));
   constraints.push(orderBy("billDate", "desc"));
@@ -221,7 +223,11 @@ export function HallmarkingBillRegisterModule() {
     };
   }, [toast]);
 
-  const loadRange = async (nextFrom: string, nextTo: string) => {
+  const loadRange = async (
+    nextFrom: string,
+    nextTo: string,
+    nextPartyId = selectedCustomerId
+  ) => {
     if (nextFrom && nextTo && nextFrom > nextTo) {
       toast.error("From date cannot be later than To date.");
       return;
@@ -229,7 +235,7 @@ export function HallmarkingBillRegisterModule() {
 
     setIsFetchingRange(true);
     try {
-      const rows = await fetchBillsInRange(nextFrom, nextTo);
+      const rows = await fetchBillsInRange(nextFrom, nextTo, nextPartyId);
       setRawRows(rows);
     } catch (err) {
       toast.error(
@@ -260,8 +266,13 @@ export function HallmarkingBillRegisterModule() {
     void loadRange(fromDate, nextTo);
   };
 
+  const handleCustomerFilterChange = (nextCustomerId: string) => {
+    setSelectedCustomerId(nextCustomerId);
+    void loadRange(fromDate, toDate, nextCustomerId);
+  };
+
   const handleShow = () => {
-    void loadRange(fromDate, toDate);
+    void loadRange(fromDate, toDate, selectedCustomerId);
   };
 
   const handleResetFilters = () => {
@@ -270,7 +281,7 @@ export function HallmarkingBillRegisterModule() {
     setToDate(today);
     setSelectedCustomerId("");
     setSelectedOperator("");
-    void loadRange(today, today);
+    void loadRange(today, today, "");
     toast.info("Filters reset to today.");
   };
 
@@ -491,7 +502,7 @@ export function HallmarkingBillRegisterModule() {
                 id="hbr-customer"
                 ariaLabel="Customer"
                 value={selectedCustomerId}
-                onChange={setSelectedCustomerId}
+                onChange={handleCustomerFilterChange}
                 options={customerOptions}
                 placeholder="All Customers"
                 searchPlaceholder="Search customer..."

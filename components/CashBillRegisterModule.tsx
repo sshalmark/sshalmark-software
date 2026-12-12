@@ -116,10 +116,14 @@ function mapDocToRegRow(
 
 async function fetchCashBillsInRange(
   fromDate: string,
-  toDate: string
+  toDate: string,
+  customerId = "",
+  billType = ""
 ): Promise<CashBillRegRow[]> {
   const colRef = collection(db, "cashBills");
   const constraints: QueryConstraint[] = [];
+  if (customerId) constraints.push(where("customerId", "==", customerId));
+  if (billType) constraints.push(where("paymentType", "==", billType));
   if (fromDate) constraints.push(where("billDate", ">=", fromDate));
   if (toDate) constraints.push(where("billDate", "<=", toDate));
   constraints.push(orderBy("billDate", "desc"));
@@ -205,7 +209,12 @@ export function CashBillRegisterModule() {
     };
   }, [toast]);
 
-  const loadRange = async (nextFrom: string, nextTo: string) => {
+  const loadRange = async (
+    nextFrom: string,
+    nextTo: string,
+    nextCustomerId = selectedCustomerId,
+    nextBillType = selectedBillType
+  ) => {
     if (nextFrom && nextTo && nextFrom > nextTo) {
       toast.error("From date cannot be later than To date.");
       return;
@@ -213,7 +222,12 @@ export function CashBillRegisterModule() {
 
     setIsFetchingRange(true);
     try {
-      const rows = await fetchCashBillsInRange(nextFrom, nextTo);
+      const rows = await fetchCashBillsInRange(
+        nextFrom,
+        nextTo,
+        nextCustomerId,
+        nextBillType
+      );
       setRawRows(rows);
     } catch (err) {
       toast.error(
@@ -244,8 +258,18 @@ export function CashBillRegisterModule() {
     void loadRange(fromDate, nextTo);
   };
 
+  const handleCustomerFilterChange = (nextCustomerId: string) => {
+    setSelectedCustomerId(nextCustomerId);
+    void loadRange(fromDate, toDate, nextCustomerId, selectedBillType);
+  };
+
+  const handleBillTypeFilterChange = (nextType: string) => {
+    setSelectedBillType(nextType);
+    void loadRange(fromDate, toDate, selectedCustomerId, nextType);
+  };
+
   const handleShow = () => {
-    void loadRange(fromDate, toDate);
+    void loadRange(fromDate, toDate, selectedCustomerId, selectedBillType);
   };
 
   const handleResetFilters = () => {
@@ -256,7 +280,7 @@ export function CashBillRegisterModule() {
     setSelectedCustomerId("");
     setSelectedBillType("");
     setSelectedOperator("");
-    void loadRange(today, today);
+    void loadRange(today, today, "", "");
     toast.info("Filters reset to today.");
   };
 
@@ -505,7 +529,7 @@ export function CashBillRegisterModule() {
                 id="cbr-customer"
                 ariaLabel="Customer"
                 value={selectedCustomerId}
-                onChange={setSelectedCustomerId}
+                onChange={handleCustomerFilterChange}
                 options={customerOptions}
                 placeholder="All Customers"
                 searchPlaceholder="Search customer..."
@@ -526,7 +550,7 @@ export function CashBillRegisterModule() {
                 id="cbr-bill-type"
                 ariaLabel="Bill Type"
                 value={selectedBillType}
-                onChange={setSelectedBillType}
+                onChange={handleBillTypeFilterChange}
                 options={BILL_TYPE_OPTIONS}
                 placeholder="All Types"
                 searchPlaceholder="Search type..."
