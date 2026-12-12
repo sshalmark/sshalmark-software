@@ -53,9 +53,27 @@ const QuickNewPartyModal = dynamic(
 );
 
 type PaymentMode = "Cash" | "RTGS";
+type HallmarkBillStatus = "Paid" | "Partial" | "Not Paid";
 
 interface CustomerWithCategory extends CustomerPartyOption {
   category: string;
+}
+
+interface HallmarkBillSummary {
+  id: string;
+  billNo: string;
+  billDate: string;
+  recWeight: number;
+  recPieces: number;
+  netAmount: number;
+  paidAmount: number;
+  pendingAmount: number;
+  status: HallmarkBillStatus;
+}
+
+interface HallmarkLedgerState {
+  balance: number;
+  bills: HallmarkBillSummary[];
 }
 
 interface ReceiptRecord {
@@ -74,6 +92,7 @@ interface ReceiptRecord {
   paymentMode: PaymentMode;
   description: string;
   closingBalance: number;
+  billCategory?: string;
   createdAtMs: number;
 }
 
@@ -133,12 +152,15 @@ function mapDocToReceipt(
     paymentMode,
     description: String(d.description ?? ""),
     closingBalance: Number(d.closingBalance ?? 0),
+    billCategory: d.billCategory ? String(d.billCategory) : undefined,
     createdAtMs: extractCreatedAtMs(d.createdAt),
   };
 }
 
-async function computeCustomerBalance(customerId: string): Promise<number> {
-  const [hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
+async function fetchHallmarkingLedgerState(
+  customerId: string
+): Promise<HallmarkLedgerState> {
+  const [hbSnap, rcSnap] = await Promise.all([
     serverGetDocs(
       query(
         collection(db, "hallmarkingBills"),
@@ -147,43 +169,85 @@ async function computeCustomerBalance(customerId: string): Promise<number> {
       "hallmarkingBills:balance"
     ),
     serverGetDocs(
-      query(
-        collection(db, "testCertificateBills"),
-        where("partyId", "==", customerId)
-      ),
-      "testCertificateBills:balance"
-    ),
-    serverGetDocs(
-      query(collection(db, "cashBills"), where("customerId", "==", customerId)),
-      "cashBills:balance"
-    ),
-    serverGetDocs(
       query(collection(db, "receipts"), where("ledgerId", "==", customerId)),
       "receipts:balance"
     ),
   ]);
 
   let totalBilled = 0;
+  const rawBills: Array<{
+    id: string;
+    billNo: string;
+    billDate: string;
+    recWeight: number;
+    recPieces: number;
+    netAmount: number;
+    createdAtMs: number;
+  }> = [];
+
   for (const docSnap of hbSnap.docs) {
-    totalBilled += Number(docSnap.data().netAmount ?? 0);
-  }
-  for (const docSnap of tcSnap.docs) {
-    totalBilled += Number(docSnap.data().finalAmount ?? 0);
-  }
-  for (const docSnap of cbSnap.docs) {
     const d = docSnap.data();
-    const finalAmt = Number(d.finalAmount ?? 0);
-    const paidOnBill = Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0);
-    totalBilled += Math.max(0, finalAmt - paidOnBill);
+    const netAmt = roundTwo(Number(d.netAmount ?? 0));
+    totalBilled += netAmt;
+    rawBills.push({
+      id: docSnap.id,
+      billNo: String(d.billNo ?? docSnap.id),
+      billDate: String(d.billDate ?? ""),
+      recWeight: roundTwo(Number(d.totalRecWeight ?? 0)),
+      recPieces: Math.round(Number(d.totalRecPieces ?? 0)),
+      netAmount: netAmt,
+      createdAtMs: extractCreatedAtMs(d.createdAt),
+    });
   }
 
-  let totalReceived = 0;
+  let receiptPool = 0;
   for (const docSnap of rcSnap.docs) {
     const d = docSnap.data();
-    totalReceived += Number(d.paidCash ?? 0) + Number(d.discount ?? 0);
+    receiptPool += Number(d.paidCash ?? 0) + Number(d.discount ?? 0);
   }
+  receiptPool = roundTwo(receiptPool);
 
-  return roundTwo(totalBilled - totalReceived);
+  // Allocate receipts chronologically (FIFO) across hallmarking bills
+  rawBills.sort((a, b) => {
+    const cmp = a.billDate.localeCompare(b.billDate);
+    if (cmp !== 0) return cmp;
+    return a.createdAtMs - b.createdAtMs;
+  });
+
+  let remainingPool = receiptPool;
+  const billsAsc: HallmarkBillSummary[] = rawBills.map((b) => {
+    const applied =
+      b.netAmount > 0 && remainingPool > 0
+        ? roundTwo(Math.min(b.netAmount, remainingPool))
+        : 0;
+    remainingPool = roundTwo(Math.max(0, remainingPool - applied));
+    const pending = roundTwo(Math.max(0, b.netAmount - applied));
+    let status: HallmarkBillStatus = "Not Paid";
+    if (b.netAmount <= 0 || pending <= 0.01) {
+      status = "Paid";
+    } else if (applied > 0.01) {
+      status = "Partial";
+    }
+    return {
+      id: b.id,
+      billNo: b.billNo,
+      billDate: b.billDate,
+      recWeight: b.recWeight,
+      recPieces: b.recPieces,
+      netAmount: b.netAmount,
+      paidAmount: applied,
+      pendingAmount: pending,
+      status,
+    };
+  });
+
+  // Display newest hallmarking bills first
+  billsAsc.reverse();
+
+  return {
+    balance: roundTwo(totalBilled - receiptPool),
+    bills: billsAsc,
+  };
 }
 
 export function ReceiptModule() {
@@ -202,6 +266,7 @@ export function ReceiptModule() {
   const [ledgerId, setLedgerId] = useState("");
   const [ledgerName, setLedgerName] = useState("");
   const [currentBalance, setCurrentBalance] = useState<number>(0);
+  const [hallmarkBills, setHallmarkBills] = useState<HallmarkBillSummary[]>([]);
   const [isLoadingBalance, setIsLoadingBalance] = useState(false);
 
   // 3. Cash Payment Details & 4. Payment Mode Options
@@ -356,6 +421,7 @@ export function ReceiptModule() {
       setLedgerId("");
       setLedgerName("");
       setCurrentBalance(0);
+      setHallmarkBills([]);
       setAccountNo("");
       return;
     }
@@ -373,12 +439,14 @@ export function ReceiptModule() {
     }
 
     setIsLoadingBalance(true);
-    computeCustomerBalance(found.id)
-      .then((bal) => {
-        setCurrentBalance(bal);
+    fetchHallmarkingLedgerState(found.id)
+      .then((state) => {
+        setCurrentBalance(state.balance);
+        setHallmarkBills(state.bills);
       })
       .catch(() => {
         setCurrentBalance(0);
+        setHallmarkBills([]);
       })
       .finally(() => {
         setIsLoadingBalance(false);
@@ -412,6 +480,7 @@ export function ReceiptModule() {
     setLedgerId("");
     setLedgerName("");
     setCurrentBalance(0);
+    setHallmarkBills([]);
     setPaidCash("");
     setDiscount("");
     setAccountNo("");
@@ -432,6 +501,11 @@ export function ReceiptModule() {
     setAccountNo(row.accountNo);
     setPaymentMode(row.paymentMode);
     setDescription(row.description);
+    if (row.ledgerId) {
+      fetchHallmarkingLedgerState(row.ledgerId)
+        .then((state) => setHallmarkBills(state.bills))
+        .catch(() => setHallmarkBills([]));
+    }
     toast.info(`Editing Receipt #${row.entryNo}.`);
     firstFieldRef.current?.focus();
   };
@@ -491,6 +565,7 @@ export function ReceiptModule() {
       paymentMode,
       description: description.trim(),
       closingBalance: remainingBalance,
+      billCategory: "hallmarking",
     };
 
     isSubmittingRef.current = true;
@@ -757,10 +832,10 @@ export function ReceiptModule() {
 
                   <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
                     <span className="text-[11.5px] font-medium text-[#52525b]">
-                      Cash Balance
+                      Hallmarking Balance
                     </span>
                     <div className="flex h-8 items-center justify-between rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 text-[12.5px]">
-                      <span className="text-[#6b7280]">Current Balance</span>
+                      <span className="text-[#6b7280]">Hallmarking Due</span>
                       <span className="font-medium text-[#171717]">
                         {isLoadingBalance
                           ? "Calculating..."
@@ -986,6 +1061,113 @@ export function ReceiptModule() {
               </section>
             </div>
           </form>
+
+          {/* Customer Hallmarking Bills Status */}
+          {ledgerId && (
+            <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e6e8eb] bg-white px-4 py-2.5">
+                <div className="flex items-center gap-2 text-[12.5px]">
+                  <span className="font-medium text-[#171717]">
+                    Hallmarking Bills — {ledgerName}
+                  </span>
+                  <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[11px] font-medium text-[#047857]">
+                    {hallmarkBills.length}{" "}
+                    {hallmarkBills.length === 1 ? "bill" : "bills"}
+                  </span>
+                </div>
+                <span className="text-[11.5px] text-[#6b7280]">
+                  Showing Hallmarking Bills only · Click a bill to fill description
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[780px] border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-[#e6e8eb] bg-[#fafafa] text-[11px] font-medium uppercase tracking-[0.04em] text-[#52525b]">
+                      <th className="px-3 py-2">S.No</th>
+                      <th className="px-3 py-2">Bill No</th>
+                      <th className="px-3 py-2">Bill Date</th>
+                      <th className="px-3 py-2 text-right">Rec Wt (g)</th>
+                      <th className="px-3 py-2 text-right">Rec Pcs</th>
+                      <th className="px-3 py-2 text-right">Net Amt</th>
+                      <th className="px-3 py-2 text-right">Paid</th>
+                      <th className="px-3 py-2 text-right">Balance</th>
+                      <th className="px-3 py-2 text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f0f1f3] text-[12.5px]">
+                    {isLoadingBalance ? (
+                      <tr>
+                        <td
+                          colSpan={9}
+                          className="px-3 py-5 text-center text-[12.5px] text-[#6b7280]"
+                        >
+                          Loading hallmarking bills...
+                        </td>
+                      </tr>
+                    ) : hallmarkBills.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={9}
+                          className="px-3 py-5 text-center text-[12.5px] text-[#6b7280]"
+                        >
+                          No hallmarking bills found for {ledgerName}.
+                        </td>
+                      </tr>
+                    ) : (
+                      hallmarkBills.map((bill, idx) => (
+                        <tr
+                          key={bill.id}
+                          onClick={() =>
+                            setDescription(`Payment against ${bill.billNo}`)
+                          }
+                          className="cursor-pointer transition-colors hover:bg-[#fafafa]"
+                        >
+                          <td className="px-3 py-2 text-[#6b7280]">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2 font-medium text-[#171717]">
+                            {bill.billNo}
+                          </td>
+                          <td className="px-3 py-2 text-[#52525b]">
+                            {bill.billDate || "—"}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-[#3f3f46]">
+                            {bill.recWeight.toFixed(3)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-[#3f3f46]">
+                            {bill.recPieces}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums font-medium text-[#171717]">
+                            ₹ {bill.netAmount.toFixed(2)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-[#047857]">
+                            ₹ {bill.paidAmount.toFixed(2)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums font-medium text-[#b45309]">
+                            ₹ {bill.pendingAmount.toFixed(2)}
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            <span
+                              className={`inline-flex rounded px-2 py-0.5 text-[11px] font-medium ${
+                                bill.status === "Paid"
+                                  ? "border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                                  : bill.status === "Partial"
+                                    ? "border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                                    : "border border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                              }`}
+                            >
+                              {bill.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {/* Today's Receipts List */}
           <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">

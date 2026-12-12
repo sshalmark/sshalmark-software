@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
+  limit,
   orderBy,
   query,
   Timestamp,
@@ -40,7 +41,26 @@ interface RegisterReceiptRow {
   discount: number;
   description: string;
   paidType: PaymentMode;
+  billCategory?: string;
   createdAtMs: number;
+}
+
+interface RegisterHallmarkBillRow {
+  id: string;
+  billNo: string;
+  billDate: string;
+  partyId: string;
+  partyName: string;
+  recWeight: number;
+  recPieces: number;
+  rejectedPcs: number;
+  netAmount: number;
+  createdAtMs: number;
+}
+
+interface RegisterRangeData {
+  receipts: RegisterReceiptRow[];
+  hallmarkBills: RegisterHallmarkBillRow[];
 }
 
 const DEFAULT_GROUPS = [
@@ -108,40 +128,125 @@ function mapDocToRegisterRow(
     discount: roundTwo(Number(d.discount ?? 0)),
     description: String(d.description ?? ""),
     paidType,
+    billCategory: d.billCategory ? String(d.billCategory) : undefined,
     createdAtMs: extractCreatedAtMs(d.createdAt),
   };
 }
 
-async function fetchReceiptsInRange(
+function mapDocToHallmarkBillRow(
+  docSnap: QueryDocumentSnapshot<DocumentData>
+): RegisterHallmarkBillRow {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    billNo: String(d.billNo ?? docSnap.id),
+    billDate: String(d.billDate ?? ""),
+    partyId: String(d.partyId ?? ""),
+    partyName: String(d.partyName ?? ""),
+    recWeight: roundTwo(Number(d.totalRecWeight ?? 0)),
+    recPieces: Math.round(Number(d.totalRecPieces ?? 0)),
+    rejectedPcs: Math.round(Number(d.totalRejectedPcs ?? 0)),
+    netAmount: roundTwo(Number(d.netAmount ?? 0)),
+    createdAtMs: extractCreatedAtMs(d.createdAt),
+  };
+}
+
+async function fetchHallmarkingRegisterData(
   fromDate: string,
   toDate: string,
   groupName = "All Ledgers",
   ledgerId = ""
-): Promise<RegisterReceiptRow[]> {
-  const colRef = collection(db, "receipts");
-  const constraints: QueryConstraint[] = [];
+): Promise<RegisterRangeData> {
+  const rcConstraints: QueryConstraint[] = [];
   if (groupName && groupName !== "All Ledgers") {
-    constraints.push(where("groupName", "==", groupName));
+    rcConstraints.push(where("groupName", "==", groupName));
   }
   if (ledgerId) {
-    constraints.push(where("ledgerId", "==", ledgerId));
+    rcConstraints.push(where("ledgerId", "==", ledgerId));
   }
-  if (fromDate) constraints.push(where("entryDate", ">=", fromDate));
-  if (toDate) constraints.push(where("entryDate", "<=", toDate));
-  constraints.push(orderBy("entryDate", "desc"));
+  if (fromDate) rcConstraints.push(where("entryDate", ">=", fromDate));
+  if (toDate) rcConstraints.push(where("entryDate", "<=", toDate));
+  rcConstraints.push(orderBy("entryDate", "desc"));
 
-  const snap = await serverGetDocs(
-    query(colRef, ...constraints),
-    "receipts:register"
+  const hbConstraints: QueryConstraint[] = [];
+  if (ledgerId) {
+    hbConstraints.push(where("partyId", "==", ledgerId));
+  }
+  if (fromDate) hbConstraints.push(where("billDate", ">=", fromDate));
+  if (toDate) hbConstraints.push(where("billDate", "<=", toDate));
+  hbConstraints.push(orderBy("billDate", "desc"));
+
+  const [rcSnap, hbSnap] = await Promise.all([
+    serverGetDocs(
+      query(collection(db, "receipts"), ...rcConstraints),
+      "receipts:register"
+    ),
+    serverGetDocs(
+      query(collection(db, "hallmarkingBills"), ...hbConstraints),
+      "hallmarkingBills:register"
+    ),
+  ]);
+
+  const hallmarkBills = hbSnap.docs
+    .map(mapDocToHallmarkBillRow)
+    .sort((a, b) => {
+      if (a.billDate !== b.billDate) {
+        return b.billDate.localeCompare(a.billDate);
+      }
+      return b.createdAtMs - a.createdAtMs;
+    });
+
+  const hallmarkPartyIds = new Set(
+    hallmarkBills.map((b) => b.partyId).filter(Boolean)
   );
-  return snap.docs
-    .map(mapDocToRegisterRow)
+  const allReceipts = rcSnap.docs.map(mapDocToRegisterRow);
+
+  // For legacy receipts without an explicit billCategory, check whether the ledger has any hallmarking bills
+  const uncategorizedPartyIds = Array.from(
+    new Set(
+      allReceipts
+        .filter(
+          (r) =>
+            !r.billCategory &&
+            r.ledgerId &&
+            !hallmarkPartyIds.has(r.ledgerId)
+        )
+        .map((r) => r.ledgerId)
+    )
+  );
+
+  if (uncategorizedPartyIds.length > 0) {
+    const checks = await Promise.all(
+      uncategorizedPartyIds.map(async (pid) => {
+        const s = await serverGetDocs(
+          query(
+            collection(db, "hallmarkingBills"),
+            where("partyId", "==", pid),
+            limit(1)
+          ),
+          "hallmarkingBills:hasParty"
+        );
+        return { pid, hasBill: !s.empty };
+      })
+    );
+    for (const c of checks) {
+      if (c.hasBill) hallmarkPartyIds.add(c.pid);
+    }
+  }
+
+  const receipts = allReceipts
+    .filter((r) => {
+      if (r.billCategory) return r.billCategory === "hallmarking";
+      return r.ledgerId ? hallmarkPartyIds.has(r.ledgerId) : false;
+    })
     .sort((a, b) => {
       if (a.entryDate !== b.entryDate) {
         return b.entryDate.localeCompare(a.entryDate);
       }
       return b.createdAtMs - a.createdAtMs;
     });
+
+  return { receipts, hallmarkBills };
 }
 
 export function ReceiptRegisterModule() {
@@ -156,10 +261,14 @@ export function ReceiptRegisterModule() {
   // Reference & data
   const [customers, setCustomers] = useState<CustomerLedgerOption[]>([]);
   const [rawRows, setRawRows] = useState<RegisterReceiptRow[]>([]);
+  const [rawHallmarkBills, setRawHallmarkBills] = useState<
+    RegisterHallmarkBillRow[]
+  >([]);
+  const [activeTab, setActiveTab] = useState<"receipts" | "bills">("receipts");
   const [isLoading, setIsLoading] = useState(true);
   const [isFetchingRange, setIsFetchingRange] = useState(false);
 
-  // Initial load: customers + today's date range receipts
+  // Initial load: customers + today's date range receipts & hallmarking bills
   useEffect(() => {
     const today = getTodayIso();
     let active = true;
@@ -169,9 +278,9 @@ export function ReceiptRegisterModule() {
         query(collection(db, "customers"), orderBy("name", "asc")),
         "customers:receiptReg"
       ),
-      fetchReceiptsInRange(today, today),
+      fetchHallmarkingRegisterData(today, today),
     ])
-      .then(([custSnap, receiptRows]) => {
+      .then(([custSnap, regData]) => {
         if (!active) return;
         setFromDate(today);
         setToDate(today);
@@ -187,7 +296,8 @@ export function ReceiptRegisterModule() {
             };
           })
         );
-        setRawRows(receiptRows);
+        setRawRows(regData.receipts);
+        setRawHallmarkBills(regData.hallmarkBills);
         setIsLoading(false);
       })
       .catch((err: unknown) => {
@@ -220,13 +330,14 @@ export function ReceiptRegisterModule() {
 
     setIsFetchingRange(true);
     try {
-      const rows = await fetchReceiptsInRange(
+      const regData = await fetchHallmarkingRegisterData(
         nextFrom,
         nextTo,
         nextGroup,
         nextLedgerId
       );
-      setRawRows(rows);
+      setRawRows(regData.receipts);
+      setRawHallmarkBills(regData.hallmarkBills);
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -323,6 +434,43 @@ export function ReceiptRegisterModule() {
     });
   }, [groupName, ledgerId, rawRows]);
 
+  const customerCategoryMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of customers) {
+      map.set(c.id, c.category);
+    }
+    return map;
+  }, [customers]);
+
+  const displayedHallmarkBills = useMemo(() => {
+    return rawHallmarkBills.filter((bill) => {
+      if (groupName && groupName !== "All Ledgers") {
+        const cat = customerCategoryMap.get(bill.partyId) ?? "Customer";
+        if (cat.toLowerCase() !== groupName.toLowerCase()) return false;
+      }
+      if (ledgerId && bill.partyId !== ledgerId) {
+        return false;
+      }
+      return true;
+    });
+  }, [customerCategoryMap, groupName, ledgerId, rawHallmarkBills]);
+
+  const billTotals = useMemo(() => {
+    let billed = 0;
+    let recWeight = 0;
+    let recPieces = 0;
+    for (const b of displayedHallmarkBills) {
+      billed += b.netAmount;
+      recWeight += b.recWeight;
+      recPieces += b.recPieces;
+    }
+    return {
+      billed: roundTwo(billed),
+      recWeight: roundTwo(recWeight),
+      recPieces,
+    };
+  }, [displayedHallmarkBills]);
+
   const totals = useMemo(() => {
     let rtgs = 0;
     let paidCash = 0;
@@ -339,6 +487,12 @@ export function ReceiptRegisterModule() {
       grandTotal: roundTwo(rtgs + paidCash),
     };
   }, [displayedRows]);
+
+  const periodNetBalance = useMemo(
+    () =>
+      roundTwo(billTotals.billed - (totals.grandTotal + totals.discount)),
+    [billTotals.billed, totals.discount, totals.grandTotal]
+  );
 
   const loadingState = isLoading || isFetchingRange;
 
@@ -362,10 +516,15 @@ export function ReceiptRegisterModule() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <span className="hidden rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11px] font-medium text-[#047857] sm:inline-flex">
+            Hallmarking Bills Only
+          </span>
           <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            Records:{" "}
+            {activeTab === "bills" ? "Bills" : "Receipts"}:{" "}
             <span className="font-medium text-[#171717]">
-              {displayedRows.length}
+              {activeTab === "bills"
+                ? displayedHallmarkBills.length
+                : displayedRows.length}
             </span>
           </span>
           <button
@@ -413,16 +572,36 @@ export function ReceiptRegisterModule() {
                 <SubMenuIcon name="clipboardList" className="h-3.5 w-3.5" />
               </span>
               <h1 className="text-[13.5px] font-medium text-[#171717]">
-                Receipt Register
+                Receipt Register (Hallmarking Bills)
               </h1>
             </div>
 
-            <span className="text-[11.5px] text-[#6b7280]">
-              Total Collected:{" "}
-              <span className="font-medium text-[#047857]">
-                ₹ {totals.grandTotal.toFixed(2)}
-              </span>
-            </span>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-md border border-[#e4e4e7] bg-[#fafafa] p-0.5 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("receipts")}
+                  className={`cursor-pointer rounded px-2.5 py-1 font-medium transition-colors ${
+                    activeTab === "receipts"
+                      ? "bg-white text-[#171717] shadow-xs"
+                      : "text-[#6b7280] hover:text-[#171717]"
+                  }`}
+                >
+                  Receipts ({displayedRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("bills")}
+                  className={`cursor-pointer rounded px-2.5 py-1 font-medium transition-colors ${
+                    activeTab === "bills"
+                      ? "bg-white text-[#171717] shadow-xs"
+                      : "text-[#6b7280] hover:text-[#171717]"
+                  }`}
+                >
+                  Hallmarking Bills ({displayedHallmarkBills.length})
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -500,8 +679,181 @@ export function ReceiptRegisterModule() {
           </div>
         </section>
 
+        {/* Hallmarking Summary Strip */}
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
+            <div className="text-[11px] font-normal text-[#6b7280]">
+              Hallmarking Bills ({displayedHallmarkBills.length})
+            </div>
+            <div className="mt-0.5 text-[15px] font-medium tabular-nums text-[#171717]">
+              ₹ {billTotals.billed.toFixed(2)}
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
+              {billTotals.recWeight.toFixed(3)} g · {billTotals.recPieces} pcs
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
+            <div className="text-[11px] font-normal text-[#6b7280]">
+              Collected (RTGS + Cash)
+            </div>
+            <div className="mt-0.5 text-[15px] font-medium tabular-nums text-[#047857]">
+              ₹ {totals.grandTotal.toFixed(2)}
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
+              RTGS ₹ {totals.rtgs.toFixed(2)} · Cash ₹{" "}
+              {totals.paidCash.toFixed(2)}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
+            <div className="text-[11px] font-normal text-[#6b7280]">
+              Discount Allowed
+            </div>
+            <div className="mt-0.5 text-[15px] font-medium tabular-nums text-[#155e75]">
+              ₹ {totals.discount.toFixed(2)}
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
+              {displayedRows.length}{" "}
+              {displayedRows.length === 1 ? "receipt" : "receipts"}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
+            <div className="text-[11px] font-normal text-[#6b7280]">
+              Period Net Difference
+            </div>
+            <div
+              className={`mt-0.5 text-[15px] font-medium tabular-nums ${
+                periodNetBalance > 0 ? "text-[#b45309]" : "text-[#047857]"
+              }`}
+            >
+              ₹ {periodNetBalance.toFixed(2)}
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
+              Billed minus Collected &amp; Discount
+            </div>
+          </div>
+        </section>
+
         {/* Register Data Table */}
         <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
+          {activeTab === "bills" ? (
+            <div className="flex-1 overflow-x-auto">
+              <table className="w-full min-w-[780px] border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
+                    <th className="w-12 px-3.5 py-2 text-[11.5px] font-medium text-[#8b8d94]">
+                      Sno
+                    </th>
+                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                      Bill No
+                    </th>
+                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                      Bill Date
+                    </th>
+                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                      Party / Licensee Name
+                    </th>
+                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
+                      Rec Wt (g)
+                    </th>
+                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
+                      Rec Pcs
+                    </th>
+                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
+                      Rej Pcs
+                    </th>
+                    <th className="border-l border-[#bbf7d0] bg-[#ecfdf5]/70 px-3 py-2 text-right text-[12px] font-medium text-[#047857]">
+                      Net Amount
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loadingState ? (
+                    Array.from({ length: 5 }).map((_, idx) => (
+                      <tr
+                        key={`hb-skel-${idx}`}
+                        className="border-b border-[#f0f1f3] last:border-b-0"
+                      >
+                        <td className="px-3.5 py-2.5 text-[12px] text-[#a1a1aa]">
+                          {idx + 1}
+                        </td>
+                        {Array.from({ length: 7 }).map((__, colIdx) => (
+                          <td
+                            key={`hb-skel-${idx}-${colIdx}`}
+                            className="border-l border-[#f4f4f6] px-3 py-2.5"
+                          >
+                            <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
+                          </td>
+                        ))}
+                      </tr>
+                    ))
+                  ) : displayedHallmarkBills.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={8}
+                        className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
+                      >
+                        No hallmarking bills found for the selected Group, Ledger, and Date range.
+                      </td>
+                    </tr>
+                  ) : (
+                    displayedHallmarkBills.map((bill, idx) => (
+                      <tr
+                        key={bill.id}
+                        className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
+                      >
+                        <td className="px-3.5 py-2.5 text-[12px] text-[#8b8d94]">
+                          {idx + 1}
+                        </td>
+                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
+                          {bill.billNo}
+                        </td>
+                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
+                          {formatDateReadable(bill.billDate)}
+                        </td>
+                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
+                          {bill.partyName || "—"}
+                        </td>
+                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#3f3f46]">
+                          {bill.recWeight.toFixed(3)}
+                        </td>
+                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#3f3f46]">
+                          {bill.recPieces}
+                        </td>
+                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#52525b]">
+                          {bill.rejectedPcs}
+                        </td>
+                        <td className="border-l border-[#bbf7d0] bg-[#ecfdf5]/35 px-3 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#047857]">
+                          ₹ {bill.netAmount.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t border-[#e6e8eb] bg-[#fafafa] font-medium">
+                    <td colSpan={4} className="px-3.5 py-2.5 text-right text-[12px] uppercase tracking-[0.04em] text-[#52525b]">
+                      TOTAL :
+                    </td>
+                    <td className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#171717]">
+                      {billTotals.recWeight.toFixed(3)} g
+                    </td>
+                    <td className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#171717]">
+                      {billTotals.recPieces}
+                    </td>
+                    <td className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] text-[#52525b]">
+                      —
+                    </td>
+                    <td className="border-l border-[#bbf7d0] bg-[#ecfdf5]/70 px-3 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#047857]">
+                      ₹ {billTotals.billed.toFixed(2)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : (
           <div className="flex-1 overflow-x-auto">
             <table className="w-full min-w-[980px] border-collapse text-left">
               <thead>
@@ -660,6 +1012,7 @@ export function ReceiptRegisterModule() {
               </tfoot>
             </table>
           </div>
+          )}
         </section>
       </main>
     </div>
