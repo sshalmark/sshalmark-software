@@ -11,11 +11,18 @@ import {
 } from "react";
 import {
   buildEscPosTestPrintPayload,
+  clearPrinterPreference,
+  doesUsbDeviceMatchSaved,
+  getSavedPrinterPreference,
   getWebUsbApi,
+  openUsbPrinterDevice,
+  reconnectSavedPrinter,
   requestAndConnectBluetoothPrinter,
   requestAndConnectUsbPrinter,
+  savePrinterPreference,
   writeEscPosToPrinter,
   type ConnectedPrinterState,
+  type SavedPrinterRef,
 } from "@/lib/thermalPrinter";
 import {
   BluetoothIcon,
@@ -27,6 +34,8 @@ import { useToast } from "@/components/ToastProvider";
 
 interface PrinterContextValue {
   connectedPrinter: { kind: "usb" | "bluetooth"; name: string } | null;
+  rememberedPrinter: { kind: "usb" | "bluetooth"; name: string } | null;
+  isReconnecting: boolean;
   isConnecting: "usb" | "bluetooth" | null;
   isModalOpen: boolean;
   openPrinterModal: () => void;
@@ -51,9 +60,12 @@ export function usePrinter(): PrinterContextValue {
 export function PrinterProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [printer, setPrinter] = useState<ConnectedPrinterState | null>(null);
+  const [rememberedPrinter, setRememberedPrinter] =
+    useState<SavedPrinterRef | null>(null);
   const [isConnecting, setIsConnecting] = useState<"usb" | "bluetooth" | null>(
     null
   );
+  const [isReconnecting, setIsReconnecting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const printerRef = useRef<ConnectedPrinterState | null>(null);
@@ -83,10 +95,58 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Listen for USB unplug events
+  // Auto-reconnect previously connected thermal printer on mount
+  useEffect(() => {
+    const saved = getSavedPrinterPreference();
+    if (!saved) return;
+
+    let active = true;
+    const startTimer = setTimeout(() => {
+      if (!active) return;
+      setRememberedPrinter(saved);
+      setIsReconnecting(true);
+      void reconnectSavedPrinter(saved)
+        .then((reconnected) => {
+          if (!active || !reconnected) return;
+          printerRef.current = reconnected;
+          setPrinter(reconnected);
+          savePrinterPreference(reconnected);
+        })
+        .finally(() => {
+          if (active) setIsReconnecting(false);
+        });
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(startTimer);
+    };
+  }, []);
+
+  // Listen for USB plug / unplug events
   useEffect(() => {
     const usb = getWebUsbApi();
     if (!usb) return;
+
+    const handleUsbConnect = (event: { device: unknown }) => {
+      if (printerRef.current) return;
+      const saved = getSavedPrinterPreference();
+      if (!saved || saved.kind !== "usb") return;
+
+      const candidate = event.device as Parameters<typeof openUsbPrinterDevice>[0];
+      if (!doesUsbDeviceMatchSaved(candidate, saved)) return;
+
+      void openUsbPrinterDevice(candidate)
+        .then((reconnected) => {
+          printerRef.current = reconnected;
+          setPrinter(reconnected);
+          setRememberedPrinter(savePrinterPreference(reconnected));
+          toast.success(`USB printer reconnected: ${reconnected.name}`);
+        })
+        .catch(() => {
+          // Ignore silent auto-reconnect failure
+        });
+    };
 
     const handleUsbDisconnect = (event: { device: unknown }) => {
       const current = printerRef.current;
@@ -97,8 +157,10 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    usb.addEventListener("connect", handleUsbConnect);
     usb.addEventListener("disconnect", handleUsbDisconnect);
     return () => {
+      usb.removeEventListener("connect", handleUsbConnect);
       usb.removeEventListener("disconnect", handleUsbDisconnect);
     };
   }, [toast]);
@@ -133,6 +195,7 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
       const connected = await requestAndConnectUsbPrinter();
       printerRef.current = connected;
       setPrinter(connected);
+      setRememberedPrinter(savePrinterPreference(connected));
       toast.success(`USB printer connected: ${connected.name}`);
       setIsModalOpen(false);
     } catch (err) {
@@ -157,6 +220,7 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
       const connected = await requestAndConnectBluetoothPrinter();
       printerRef.current = connected;
       setPrinter(connected);
+      setRememberedPrinter(savePrinterPreference(connected));
       toast.success(`Bluetooth printer connected: ${connected.name}`);
       setIsModalOpen(false);
     } catch (err) {
@@ -175,22 +239,76 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
   }, [disconnectCurrent, toast]);
 
   const handleDisconnectClick = useCallback(async () => {
-    const label = printerRef.current?.name ?? "Printer";
+    const label = printerRef.current?.name ?? rememberedPrinter?.name ?? "Printer";
+    clearPrinterPreference();
+    setRememberedPrinter(null);
     await disconnectCurrent();
     toast.info(`Disconnected ${label}.`);
-  }, [disconnectCurrent, toast]);
+  }, [disconnectCurrent, rememberedPrinter?.name, toast]);
+
+  const handleReconnectSavedClick = useCallback(async () => {
+    const saved = rememberedPrinter ?? getSavedPrinterPreference();
+    if (!saved) return;
+    setIsReconnecting(true);
+    try {
+      const reconnected = await reconnectSavedPrinter(saved);
+      if (reconnected) {
+        printerRef.current = reconnected;
+        setPrinter(reconnected);
+        setRememberedPrinter(savePrinterPreference(reconnected));
+        toast.success(`Reconnected to ${reconnected.name}`);
+        setIsModalOpen(false);
+        return;
+      }
+      if (saved.kind === "usb") {
+        await connectUsbPrinter();
+      } else {
+        await connectBluetoothPrinter();
+      }
+    } finally {
+      setIsReconnecting(false);
+    }
+  }, [connectBluetoothPrinter, connectUsbPrinter, rememberedPrinter, toast]);
 
   const printEscPos = useCallback(
     async (bytes: Uint8Array): Promise<boolean> => {
-      const current = printerRef.current;
+      let current = printerRef.current;
+      if (!current) {
+        const saved = getSavedPrinterPreference();
+        if (saved) {
+          const reconnected = await reconnectSavedPrinter(saved);
+          if (reconnected) {
+            current = reconnected;
+            printerRef.current = reconnected;
+            setPrinter(reconnected);
+            setRememberedPrinter(savePrinterPreference(reconnected));
+          }
+        }
+      }
+
       if (!current) return false;
+
       try {
         await writeEscPosToPrinter(current, bytes);
         return true;
-      } catch (err) {
+      } catch (firstErr) {
+        const saved = getSavedPrinterPreference();
+        if (saved) {
+          const reconnected = await reconnectSavedPrinter(saved);
+          if (reconnected) {
+            try {
+              printerRef.current = reconnected;
+              setPrinter(reconnected);
+              await writeEscPosToPrinter(reconnected, bytes);
+              return true;
+            } catch {
+              // Fall through to error notification below
+            }
+          }
+        }
         toast.error(
-          err instanceof Error
-            ? `Thermal print error: ${err.message}`
+          firstErr instanceof Error
+            ? `Thermal print error: ${firstErr.message}`
             : "Failed to write data to thermal printer."
         );
         return false;
@@ -228,6 +346,10 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
         connectedPrinter: printer
           ? { kind: printer.kind, name: printer.name }
           : null,
+        rememberedPrinter: rememberedPrinter
+          ? { kind: rememberedPrinter.kind, name: rememberedPrinter.name }
+          : null,
+        isReconnecting,
         isConnecting,
         isModalOpen,
         openPrinterModal: () => setIsModalOpen(true),
@@ -280,6 +402,40 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
 
             {/* Body */}
             <div className="space-y-4 p-4">
+              {!printer && rememberedPrinter && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#fde68a] bg-[#fffbeb] px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium uppercase tracking-[0.04em] text-[#b45309]">
+                      Previous {rememberedPrinter.kind === "usb" ? "USB" : "Bluetooth"} Printer
+                    </div>
+                    <div className="truncate text-[12.5px] font-medium text-[#171717]">
+                      {rememberedPrinter.name}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isReconnecting || isConnecting !== null}
+                      onClick={() => void handleReconnectSavedClick()}
+                      className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#fde68a] bg-white px-2.5 text-[11.5px] font-medium text-[#b45309] hover:bg-[#fef3c7]/40 disabled:opacity-60"
+                    >
+                      {isReconnecting ? "Reconnecting..." : "Reconnect"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPrinterPreference();
+                        setRememberedPrinter(null);
+                        toast.info("Cleared saved printer.");
+                      }}
+                      className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#e4e4e7] bg-white px-2 text-[11.5px] font-normal text-[#52525b] hover:bg-[#f4f4f5]"
+                    >
+                      Forget
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {printer && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#bbf7d0] bg-[#ecfdf5] px-3 py-2.5">
                   <div className="min-w-0">

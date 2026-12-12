@@ -22,6 +22,8 @@ export interface WebUsbConfiguration {
 }
 
 export interface WebUsbDevice {
+  vendorId?: number;
+  productId?: number;
   productName?: string;
   manufacturerName?: string;
   serialNumber?: string;
@@ -38,6 +40,7 @@ export interface WebUsbDevice {
 }
 
 export interface WebUsbNavigator {
+  getDevices(): Promise<WebUsbDevice[]>;
   requestDevice(options: {
     filters: Array<{
       vendorId?: number;
@@ -46,11 +49,11 @@ export interface WebUsbNavigator {
     }>;
   }): Promise<WebUsbDevice>;
   addEventListener(
-    type: "disconnect",
+    type: "connect" | "disconnect",
     listener: (event: { device: WebUsbDevice }) => void
   ): void;
   removeEventListener(
-    type: "disconnect",
+    type: "connect" | "disconnect",
     listener: (event: { device: WebUsbDevice }) => void
   ): void;
 }
@@ -86,12 +89,27 @@ export interface WebBleDevice {
 }
 
 export interface WebBleNavigator {
+  getDevices?(): Promise<WebBleDevice[]>;
   requestDevice(options: {
     acceptAllDevices?: boolean;
     filters?: Array<{ services?: string[]; namePrefix?: string }>;
     optionalServices?: string[];
   }): Promise<WebBleDevice>;
 }
+
+export type SavedPrinterRef =
+  | {
+      kind: "usb";
+      name: string;
+      vendorId?: number;
+      productId?: number;
+      serialNumber?: string;
+    }
+  | {
+      kind: "bluetooth";
+      name: string;
+      id: string;
+    };
 
 export type ConnectedPrinterState =
   | {
@@ -150,16 +168,90 @@ export function getWebBluetoothApi(): WebBleNavigator | null {
   return (navigator as unknown as { bluetooth: WebBleNavigator }).bluetooth;
 }
 
-export async function requestAndConnectUsbPrinter(): Promise<ConnectedPrinterState> {
-  const usb = getWebUsbApi();
-  if (!usb) {
-    throw new Error(
-      "WebUSB is not supported in this browser. Use Chrome or Edge over HTTPS / localhost."
-    );
-  }
+const SAVED_PRINTER_STORAGE_KEY = "ss_halmark_saved_printer";
 
-  const device = await usb.requestDevice({ filters: [] });
-  await device.open();
+export function getSavedPrinterPreference(): SavedPrinterRef | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SAVED_PRINTER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPrinterRef>;
+    if (parsed.kind === "usb" && typeof parsed.name === "string") {
+      return {
+        kind: "usb",
+        name: parsed.name,
+        vendorId: typeof parsed.vendorId === "number" ? parsed.vendorId : undefined,
+        productId:
+          typeof parsed.productId === "number" ? parsed.productId : undefined,
+        serialNumber:
+          typeof parsed.serialNumber === "string"
+            ? parsed.serialNumber
+            : undefined,
+      };
+    }
+    if (
+      parsed.kind === "bluetooth" &&
+      typeof parsed.id === "string" &&
+      typeof parsed.name === "string"
+    ) {
+      return {
+        kind: "bluetooth",
+        id: parsed.id,
+        name: parsed.name,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePrinterPreference(
+  connected: ConnectedPrinterState
+): SavedPrinterRef {
+  const saved: SavedPrinterRef =
+    connected.kind === "usb"
+      ? {
+          kind: "usb",
+          name: connected.name,
+          vendorId: connected.device.vendorId,
+          productId: connected.device.productId,
+          serialNumber: connected.device.serialNumber || undefined,
+        }
+      : {
+          kind: "bluetooth",
+          name: connected.name,
+          id: connected.device.id,
+        };
+
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        SAVED_PRINTER_STORAGE_KEY,
+        JSON.stringify(saved)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return saved;
+}
+
+export function clearPrinterPreference(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(SAVED_PRINTER_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function openUsbPrinterDevice(
+  device: WebUsbDevice
+): Promise<ConnectedPrinterState> {
+  if (!device.opened) {
+    await device.open();
+  }
 
   if (device.configuration === null) {
     await device.selectConfiguration(1);
@@ -208,24 +300,16 @@ export async function requestAndConnectUsbPrinter(): Promise<ConnectedPrinterSta
   };
 }
 
-export async function requestAndConnectBluetoothPrinter(): Promise<ConnectedPrinterState> {
-  const bluetooth = getWebBluetoothApi();
-  if (!bluetooth) {
-    throw new Error(
-      "Web Bluetooth is not supported in this browser. Use Chrome or Edge over HTTPS / localhost."
-    );
-  }
-
-  const device = await bluetooth.requestDevice({
-    acceptAllDevices: true,
-    optionalServices: KNOWN_BLE_PRINTER_SERVICES,
-  });
-
+export async function openBluetoothPrinterDevice(
+  device: WebBleDevice
+): Promise<ConnectedPrinterState> {
   if (!device.gatt) {
     throw new Error("Selected Bluetooth device does not support GATT.");
   }
 
-  const server = await device.gatt.connect();
+  const server = device.gatt.connected
+    ? device.gatt
+    : await device.gatt.connect();
   const services = await server.getPrimaryServices();
 
   let selectedChar: WebBleCharacteristic | null = null;
@@ -265,6 +349,101 @@ export async function requestAndConnectBluetoothPrinter(): Promise<ConnectedPrin
     device,
     characteristic,
   };
+}
+
+export async function requestAndConnectUsbPrinter(): Promise<ConnectedPrinterState> {
+  const usb = getWebUsbApi();
+  if (!usb) {
+    throw new Error(
+      "WebUSB is not supported in this browser. Use Chrome or Edge over HTTPS / localhost."
+    );
+  }
+
+  const device = await usb.requestDevice({ filters: [] });
+  return openUsbPrinterDevice(device);
+}
+
+export async function requestAndConnectBluetoothPrinter(): Promise<ConnectedPrinterState> {
+  const bluetooth = getWebBluetoothApi();
+  if (!bluetooth) {
+    throw new Error(
+      "Web Bluetooth is not supported in this browser. Use Chrome or Edge over HTTPS / localhost."
+    );
+  }
+
+  const device = await bluetooth.requestDevice({
+    acceptAllDevices: true,
+    optionalServices: KNOWN_BLE_PRINTER_SERVICES,
+  });
+
+  return openBluetoothPrinterDevice(device);
+}
+
+export function doesUsbDeviceMatchSaved(
+  device: WebUsbDevice,
+  saved: Extract<SavedPrinterRef, { kind: "usb" }>
+): boolean {
+  if (saved.serialNumber && device.serialNumber) {
+    return device.serialNumber === saved.serialNumber;
+  }
+  if (
+    typeof saved.vendorId === "number" &&
+    typeof saved.productId === "number" &&
+    typeof device.vendorId === "number" &&
+    typeof device.productId === "number"
+  ) {
+    return (
+      device.vendorId === saved.vendorId &&
+      device.productId === saved.productId
+    );
+  }
+  const label = [device.manufacturerName, device.productName]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  return Boolean(label && label === saved.name);
+}
+
+export async function reconnectSavedPrinter(
+  saved: SavedPrinterRef
+): Promise<ConnectedPrinterState | null> {
+  if (saved.kind === "usb") {
+    const usb = getWebUsbApi();
+    if (!usb || typeof usb.getDevices !== "function") return null;
+    try {
+      const devices = await usb.getDevices();
+      if (devices.length === 0) return null;
+      const matched =
+        devices.find((d) => doesUsbDeviceMatchSaved(d, saved)) ??
+        (devices.length === 1 ? devices[0] : undefined);
+      if (!matched) return null;
+      return await openUsbPrinterDevice(matched);
+    } catch {
+      return null;
+    }
+  }
+
+  const bluetooth = getWebBluetoothApi();
+  if (!bluetooth || typeof bluetooth.getDevices !== "function") return null;
+  try {
+    const devices = await bluetooth.getDevices();
+    if (devices.length === 0) return null;
+    const matched =
+      devices.find((d) => d.id === saved.id) ??
+      devices.find((d) => d.name?.trim() === saved.name) ??
+      (devices.length === 1 ? devices[0] : undefined);
+    if (!matched) return null;
+
+    const timeoutPromise = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), 4500)
+    );
+    return await Promise.race([
+      openBluetoothPrinterDevice(matched).catch(() => null),
+      timeoutPromise,
+    ]);
+  } catch {
+    return null;
+  }
 }
 
 export async function writeEscPosToPrinter(

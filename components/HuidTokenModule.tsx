@@ -124,7 +124,12 @@ function mapDocToToken(
 
 export function HuidTokenModule() {
   const toast = useToast();
-  const { connectedPrinter, printEscPos, openPrinterModal } = usePrinter();
+  const {
+    connectedPrinter,
+    rememberedPrinter,
+    printEscPos,
+    openPrinterModal,
+  } = usePrinter();
 
   // Reference data
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
@@ -323,12 +328,14 @@ export function HuidTokenModule() {
   };
 
   const initiateThermalPrint = async (token: HuidTokenRecord) => {
-    if (connectedPrinter) {
+    if (connectedPrinter || rememberedPrinter) {
       const payload = await buildHuidTokenEscPosPayload(token, businessInfo, 2);
       const printed = await printEscPos(payload);
       if (printed) {
+        const label =
+          connectedPrinter?.name ?? rememberedPrinter?.name ?? "Thermal Printer";
         toast.success(
-          `Printed HUID Token #${token.billNo} (2 copies) on ${connectedPrinter.name}.`
+          `Printed HUID Token #${token.billNo} (2 copies) on ${label}.`
         );
         return;
       }

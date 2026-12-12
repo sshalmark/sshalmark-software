@@ -156,7 +156,12 @@ function mapDocToCashBill(
 
 export function CashBillModule() {
   const toast = useToast();
-  const { connectedPrinter, printEscPos, openPrinterModal } = usePrinter();
+  const {
+    connectedPrinter,
+    rememberedPrinter,
+    printEscPos,
+    openPrinterModal,
+  } = usePrinter();
 
   // Reference data
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
@@ -450,12 +455,14 @@ export function CashBillModule() {
   const effectiveInWords = customInWords ?? amounts.autoInWords;
 
   const initiateThermalPrint = async (bill: CashBillRecord) => {
-    if (connectedPrinter) {
+    if (connectedPrinter || rememberedPrinter) {
       const payload = await buildCashBillEscPosPayload(bill, businessInfo);
       const printed = await printEscPos(payload);
       if (printed) {
+        const label =
+          connectedPrinter?.name ?? rememberedPrinter?.name ?? "Thermal Printer";
         toast.success(
-          `Printed Cash Bill #${bill.billNo} (Customer & Office slips) on ${connectedPrinter.name}.`
+          `Printed Cash Bill #${bill.billNo} (Customer & Office slips) on ${label}.`
         );
         return;
       }
