@@ -1,5 +1,6 @@
-import { doc, getDoc } from "firebase/firestore";
+import { doc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDoc } from "@/lib/firestoreServer";
 
 export interface BusinessInfoSettings {
   companyName: string;
@@ -90,9 +91,9 @@ function toNum(raw: unknown, fallback: number): number {
 
 export async function fetchBusinessSettings(): Promise<AllBusinessSettings> {
   const [infoSnap, gstSnap, bankSnap] = await Promise.all([
-    getDoc(doc(db, "settings", "info")),
-    getDoc(doc(db, "settings", "gst")),
-    getDoc(doc(db, "settings", "bank")),
+    serverGetDoc(doc(db, "settings", "info"), "settings/info"),
+    serverGetDoc(doc(db, "settings", "gst"), "settings/gst"),
+    serverGetDoc(doc(db, "settings", "bank"), "settings/bank"),
   ]);
 
   const infoData = infoSnap.exists() ? infoSnap.data() : {};
@@ -146,7 +147,10 @@ export async function fetchBusinessSettings(): Promise<AllBusinessSettings> {
 }
 
 export async function fetchModuleSettings(): Promise<AllModuleSettings> {
-  const modulesSnap = await getDoc(doc(db, "settings", "modules"));
+  const modulesSnap = await serverGetDoc(
+    doc(db, "settings", "modules"),
+    "settings/modules"
+  );
   const data = modulesSnap.exists() ? modulesSnap.data() : {};
   const hbRaw =
     data.hallmarkBill && typeof data.hallmarkBill === "object"

@@ -4,15 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   Timestamp,
   where,
   type DocumentData,
+  type QueryConstraint,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -136,29 +137,15 @@ async function fetchBillsInRange(
   toDate: string
 ): Promise<HallmarkingBillRegRow[]> {
   const colRef = collection(db, "hallmarkingBills");
-  const q =
-    fromDate && toDate
-      ? query(
-          colRef,
-          where("billDate", ">=", fromDate),
-          where("billDate", "<=", toDate),
-          orderBy("billDate", "desc")
-        )
-      : fromDate
-        ? query(
-            colRef,
-            where("billDate", ">=", fromDate),
-            orderBy("billDate", "desc")
-          )
-        : toDate
-          ? query(
-              colRef,
-              where("billDate", "<=", toDate),
-              orderBy("billDate", "desc")
-            )
-          : query(colRef, orderBy("billDate", "desc"));
+  const constraints: QueryConstraint[] = [];
+  if (fromDate) constraints.push(where("billDate", ">=", fromDate));
+  if (toDate) constraints.push(where("billDate", "<=", toDate));
+  constraints.push(orderBy("billDate", "desc"));
 
-  const snap = await getDocs(q);
+  const snap = await serverGetDocs(
+    query(colRef, ...constraints),
+    "hallmarkingBills:register"
+  );
   return snap.docs.map(mapDocToRegRow).sort((a, b) => {
     if (a.billDate !== b.billDate) {
       return b.billDate.localeCompare(a.billDate);
@@ -189,8 +176,11 @@ export function HallmarkingBillRegisterModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-      getDocs(collection(db, "userAccounts")),
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:hallmarkReg"
+      ),
+      serverGetDocs(collection(db, "userAccounts"), "userAccounts:hallmarkReg"),
       fetchBillsInRange(today, today),
     ])
       .then(([custSnap, userSnap, billRows]) => {

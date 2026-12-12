@@ -1,32 +1,36 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   startAfter,
   Timestamp,
-  updateDoc,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import {
+  serverAddDoc,
+  serverDeleteDoc,
+  serverGetCount,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
 import { getPageMetaByPath } from "@/lib/navigation";
 import { SubMenuIcon } from "@/components/Icons";
-import {
-  ConfirmDeleteModal,
-  DeleteActionButton,
-  EditActionButton,
-} from "@/components/ActionButtons";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { useToast } from "@/components/ToastProvider";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
 
 const PAGE_SIZE = 24;
 
@@ -96,8 +100,8 @@ async function fetchFirestorePage(
     : query(colRef, orderBy("createdAt", "desc"), limit(PAGE_SIZE));
 
   const [snapshot, countSnap] = await Promise.all([
-    getDocs(pageQuery),
-    includeCount ? getCountFromServer(colRef) : Promise.resolve(null),
+    serverGetDocs(pageQuery, `${collectionName}:page`),
+    includeCount ? serverGetCount(colRef, `${collectionName}:count`) : Promise.resolve(null),
   ]);
 
   const records: MasterRecord[] = snapshot.docs.map((docSnap) => {
@@ -145,11 +149,10 @@ export function MasterCrudModule({
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Cursor stack: index 0 is null (first page), index k is the last snapshot or Timestamp of page k-1
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
   >([null]);
-  const pageOneCacheRef = useRef<MasterRecord[]>([]);
+  const isSubmittingRef = useRef(false);
   const firstInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -161,7 +164,6 @@ export function MasterCrudModule({
         if (!active) return;
         setItems(records);
         setPageIndex(0);
-        pageOneCacheRef.current = records;
         if (count !== null) {
           setTotalCount(count);
         }
@@ -207,6 +209,7 @@ export function MasterCrudModule({
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     const trimmedValues: Record<string, string> = {};
     for (const field of fields) {
@@ -218,28 +221,35 @@ export function MasterCrudModule({
       trimmedValues[field.key] = value;
     }
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       if (editingId) {
-        await updateDoc(doc(db, collectionName, editingId), trimmedValues);
+        await serverUpdateDoc(
+          doc(db, collectionName, editingId),
+          trimmedValues,
+          `${collectionName}:update`
+        );
 
-        const updateList = (list: MasterRecord[]) =>
-          list.map((row) =>
+        setItems((prev) =>
+          prev.map((row) =>
             row.id === editingId ? { ...row, values: trimmedValues } : row
-          );
-
-        setItems((prev) => updateList(prev));
-        pageOneCacheRef.current = updateList(pageOneCacheRef.current);
+          )
+        );
         resetForm();
         toast.success(`${entitySingular} updated successfully.`);
         firstInputRef.current?.focus();
       } else {
         const colRef = collection(db, collectionName);
         const now = Timestamp.now();
-        const docRef = await addDoc(colRef, {
-          ...trimmedValues,
-          createdAt: now,
-        });
+        const docRef = await serverAddDoc(
+          colRef,
+          {
+            ...trimmedValues,
+            createdAt: now,
+          },
+          `${collectionName}:create`
+        );
 
         const newRecord: MasterRecord = {
           id: docRef.id,
@@ -247,16 +257,13 @@ export function MasterCrudModule({
           createdAtMs: now.toMillis(),
         };
 
-        // Add directly to the list without re-fetching all documents
-        const updatedPageOne = [newRecord, ...pageOneCacheRef.current].slice(
-          0,
-          PAGE_SIZE
-        );
-        pageOneCacheRef.current = updatedPageOne;
-        cursorsRef.current = [null];
-        setPageIndex(0);
-        setItems(updatedPageOne);
         setTotalCount((prev) => (prev ?? 0) + 1);
+        if (pageIndex === 0) {
+          setItems((prev) => [newRecord, ...prev].slice(0, PAGE_SIZE));
+        } else {
+          cursorsRef.current = [null];
+          void navigateToPage(0, null);
+        }
 
         resetForm();
         toast.success(`${entitySingular} saved successfully.`);
@@ -269,6 +276,7 @@ export function MasterCrudModule({
           : `Unable to save ${entitySingular.toLowerCase()}.`;
       toast.error(message);
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -279,15 +287,14 @@ export function MasterCrudModule({
     setFetchError(null);
 
     try {
-      await deleteDoc(doc(db, collectionName, deleteTarget.id));
+      await serverDeleteDoc(
+        doc(db, collectionName, deleteTarget.id),
+        `${collectionName}:delete`
+      );
 
       const deletedId = deleteTarget.id;
       const nextTotal = Math.max(0, (totalCount ?? items.length) - 1);
       const remainingOnPage = items.filter((row) => row.id !== deletedId);
-
-      pageOneCacheRef.current = pageOneCacheRef.current.filter(
-        (row) => row.id !== deletedId
-      );
 
       if (editingId === deletedId) {
         resetForm();
@@ -333,9 +340,6 @@ export function MasterCrudModule({
       );
       setItems(records);
       setPageIndex(targetPage);
-      if (targetPage === 0) {
-        pageOneCacheRef.current = records;
-      }
     } catch (err) {
       const message =
         err instanceof Error

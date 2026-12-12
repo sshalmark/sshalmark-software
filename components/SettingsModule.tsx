@@ -10,8 +10,9 @@ import {
 } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { doc, setDoc, Timestamp } from "firebase/firestore";
+import { doc, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverSetDoc } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import {
   DEFAULT_BANK_SETTINGS,
@@ -64,6 +65,7 @@ export function SettingsModule() {
 
   const firstInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -144,7 +146,8 @@ export function SettingsModule() {
 
   const handleSaveInfo = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       let resolvedLogoUrl = info.logoUrl.trim();
@@ -155,6 +158,7 @@ export function SettingsModule() {
 
         const uploadRes = await fetch("/api/imagekit-upload", {
           method: "POST",
+          cache: "no-store",
           body: uploadData,
         });
         const uploadJson = (await uploadRes.json()) as {
@@ -184,10 +188,11 @@ export function SettingsModule() {
         logoUrl: resolvedLogoUrl,
       };
 
-      await setDoc(
+      await serverSetDoc(
         doc(db, "settings", "info"),
         { ...payload, updatedAt: Timestamp.now() },
-        { merge: true }
+        { merge: true },
+        "settings/info"
       );
       setInfo(payload);
       if (logoPreviewUrl) {
@@ -208,12 +213,14 @@ export function SettingsModule() {
         err instanceof Error ? err.message : "Failed to save business info."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
 
   const handleSaveGst = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     if (cgstPercent === "" || sgstPercent === "" || igstPercent === "") {
       toast.error("Please enter CGST, SGST, and IGST percentages.");
@@ -243,12 +250,14 @@ export function SettingsModule() {
       igstPercent: igst,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      await setDoc(
+      await serverSetDoc(
         doc(db, "settings", "gst"),
         { ...payload, updatedAt: Timestamp.now() },
-        { merge: true }
+        { merge: true },
+        "settings/gst"
       );
       setGstNumber(payload.gstNumber);
       toast.success("GST settings saved.");
@@ -257,12 +266,14 @@ export function SettingsModule() {
         err instanceof Error ? err.message : "Failed to save GST settings."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
 
   const handleSaveBank = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     const payload: BankDetailsSettings = {
       companyName: bank.companyName.trim(),
@@ -274,12 +285,14 @@ export function SettingsModule() {
       upiNo: bank.upiNo.trim(),
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      await setDoc(
+      await serverSetDoc(
         doc(db, "settings", "bank"),
         { ...payload, updatedAt: Timestamp.now() },
-        { merge: true }
+        { merge: true },
+        "settings/bank"
       );
       setBank(payload);
       toast.success("Bank details saved.");
@@ -288,6 +301,7 @@ export function SettingsModule() {
         err instanceof Error ? err.message : "Failed to save bank details."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };

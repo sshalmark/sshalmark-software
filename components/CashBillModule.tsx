@@ -7,24 +7,27 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   Timestamp,
-  updateDoc,
   where,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import {
+  serverAddDoc,
+  serverDeleteDoc,
+  serverGetCount,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { amountToIndianWords } from "@/lib/numberToWords";
 import {
@@ -33,23 +36,34 @@ import {
   type BusinessInfoSettings,
 } from "@/lib/settings";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
-import {
-  ConfirmDeleteModal,
-  DeleteActionButton,
-  EditActionButton,
-} from "@/components/ActionButtons";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
-import {
-  QuickNewPartyModal,
-  type CustomerPartyOption,
-} from "@/components/QuickNewPartyModal";
-import {
-  CashBillPrintModal,
-  type CashBillRecord,
-} from "@/components/CashBillPrintModal";
+import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
+import type { CashBillRecord } from "@/components/CashBillPrintModal";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
+
+const QuickNewPartyModal = dynamic(
+  () =>
+    import("@/components/QuickNewPartyModal").then(
+      (m) => m.QuickNewPartyModal
+    ),
+  { ssr: false }
+);
+
+const CashBillPrintModal = dynamic(
+  () =>
+    import("@/components/CashBillPrintModal").then(
+      (m) => m.CashBillPrintModal
+    ),
+  { ssr: false }
+);
 
 type PaymentType = "Cash" | "Credit" | "Delivery";
 type CardPaperType = "Card" | "Paper";
@@ -132,8 +146,6 @@ export function CashBillModule() {
   const toast = useToast();
 
   // Reference data
-  const [cities, setCities] = useState<string[]>([]);
-  const [states, setStates] = useState<string[]>([]);
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
   const [businessInfo, setBusinessInfo] = useState<BusinessInfoSettings>(
     DEFAULT_INFO_SETTINGS
@@ -193,6 +205,7 @@ export function CashBillModule() {
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     firstFieldRef.current?.focus();
@@ -200,25 +213,24 @@ export function CashBillModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "cities"), orderBy("cityName", "asc"))),
-      getDocs(query(collection(db, "states"), orderBy("stateName", "asc"))),
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-      fetchBusinessSettings(),
-      getCountFromServer(collection(db, "cashBills")),
-      getDocs(
-        query(collection(db, "cashBills"), orderBy("createdAt", "desc"), limit(1))
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:list"
       ),
-      getDocs(
-        query(collection(db, "cashBills"), where("billDate", "==", today))
+      fetchBusinessSettings(),
+      serverGetDocs(
+        query(collection(db, "cashBills"), orderBy("createdAt", "desc"), limit(1)),
+        "cashBills:latestSeq"
+      ),
+      serverGetDocs(
+        query(collection(db, "cashBills"), where("billDate", "==", today)),
+        "cashBills:today"
       ),
     ])
       .then(
-        ([
-          citiesSnap,
-          statesSnap,
+        async ([
           customersSnap,
           bizSettings,
-          totalCountSnap,
           latestBillSnap,
           todaySnap,
         ]) => {
@@ -228,24 +240,6 @@ export function CashBillModule() {
           setBillDate((prev) => prev || today);
           setBusinessInfo(bizSettings.info);
 
-          setCities(
-            Array.from(
-              new Set(
-                citiesSnap.docs
-                  .map((d) => String(d.data().cityName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
-          setStates(
-            Array.from(
-              new Set(
-                statesSnap.docs
-                  .map((d) => String(d.data().stateName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
           setCustomers(
             customersSnap.docs.map((d) => {
               const data = d.data();
@@ -265,13 +259,20 @@ export function CashBillModule() {
             })
           );
 
-          const totalBills = totalCountSnap.data().count;
           const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
-          const latestSeq =
-            typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)
-              ? latestSeqRaw
-              : totalBills;
-          const nextSeq = Math.max(latestSeq, totalBills) + 1;
+          let nextSeq = 1;
+          if (!latestBillSnap.empty) {
+            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+              nextSeq = latestSeqRaw + 1;
+            } else {
+              const countSnap = await serverGetCount(
+                collection(db, "cashBills"),
+                "cashBills:countFallback"
+              );
+              nextSeq = countSnap.data().count + 1;
+            }
+          }
+          if (!active) return;
           setBillSequence(nextSeq);
           setBillNo(formatBillNo(nextSeq));
 
@@ -460,6 +461,7 @@ export function CashBillModule() {
   };
 
   const handleSaveBill = async (shouldPrint: boolean) => {
+    if (isSubmittingRef.current) return;
     if (!billNo.trim()) {
       toast.error("Bill No. is required.");
       firstFieldRef.current?.focus();
@@ -510,12 +512,17 @@ export function CashBillModule() {
       inWords: effectiveInWords,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       const currentToday = todayIso || getTodayIso();
 
       if (editingBillId) {
-        await updateDoc(doc(db, "cashBills", editingBillId), payloadBase);
+        await serverUpdateDoc(
+          doc(db, "cashBills", editingBillId),
+          payloadBase,
+          "cashBills:update"
+        );
 
         const existing = todayBills.find((b) => b.id === editingBillId);
         const updatedRecord: CashBillRecord = {
@@ -541,10 +548,14 @@ export function CashBillModule() {
         }
       } else {
         const now = Timestamp.now();
-        const docRef = await addDoc(collection(db, "cashBills"), {
-          ...payloadBase,
-          createdAt: now,
-        });
+        const docRef = await serverAddDoc(
+          collection(db, "cashBills"),
+          {
+            ...payloadBase,
+            createdAt: now,
+          },
+          "cashBills:create"
+        );
 
         const newRecord: CashBillRecord = {
           id: docRef.id,
@@ -572,6 +583,7 @@ export function CashBillModule() {
         err instanceof Error ? err.message : "Failed to save Cash Bill."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -581,7 +593,10 @@ export function CashBillModule() {
     setIsDeleting(true);
 
     try {
-      await deleteDoc(doc(db, "cashBills", deleteTarget.id));
+      await serverDeleteDoc(
+        doc(db, "cashBills", deleteTarget.id),
+        "cashBills:delete"
+      );
       const deletedId = deleteTarget.id;
 
       setTodayBills((prev) => prev.filter((b) => b.id !== deletedId));
@@ -1494,8 +1509,6 @@ export function CashBillModule() {
 
       <QuickNewPartyModal
         open={newPartyOpen}
-        cityOptions={cities}
-        stateOptions={states}
         onClose={() => setNewPartyOpen(false)}
         onCreated={(newParty) => {
           setCustomers((prev) =>

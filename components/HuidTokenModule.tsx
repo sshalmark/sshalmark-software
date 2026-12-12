@@ -8,39 +8,48 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   Timestamp,
-  updateDoc,
   where,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import {
+  serverAddDoc,
+  serverDeleteDoc,
+  serverGetCount,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { SubMenuIcon } from "@/components/Icons";
-import {
-  ConfirmDeleteModal,
-  DeleteActionButton,
-  EditActionButton,
-} from "@/components/ActionButtons";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
-import {
-  QuickNewPartyModal,
-  type CustomerPartyOption,
-} from "@/components/QuickNewPartyModal";
+import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
+
+const QuickNewPartyModal = dynamic(
+  () =>
+    import("@/components/QuickNewPartyModal").then(
+      (m) => m.QuickNewPartyModal
+    ),
+  { ssr: false }
+);
 
 interface HuidTokenRecord {
   id: string;
@@ -103,8 +112,6 @@ export function HuidTokenModule() {
   const toast = useToast();
 
   // Reference data
-  const [cities, setCities] = useState<string[]>([]);
-  const [states, setStates] = useState<string[]>([]);
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
   const [todayIso, setTodayIso] = useState("");
 
@@ -141,6 +148,7 @@ export function HuidTokenModule() {
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     firstFieldRef.current?.focus();
@@ -148,89 +156,70 @@ export function HuidTokenModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "cities"), orderBy("cityName", "asc"))),
-      getDocs(query(collection(db, "states"), orderBy("stateName", "asc"))),
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-      getCountFromServer(collection(db, "huidTokens")),
-      getDocs(
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:list"
+      ),
+      serverGetDocs(
         query(
           collection(db, "huidTokens"),
           orderBy("createdAt", "desc"),
           limit(1)
-        )
+        ),
+        "huidTokens:latestSeq"
       ),
-      getDocs(
-        query(collection(db, "huidTokens"), where("tokenDate", "==", today))
+      serverGetDocs(
+        query(collection(db, "huidTokens"), where("tokenDate", "==", today)),
+        "huidTokens:today"
       ),
     ])
-      .then(
-        ([
-          citiesSnap,
-          statesSnap,
-          customersSnap,
-          totalCountSnap,
-          latestTokenSnap,
-          todaySnap,
-        ]) => {
-          if (!active) return;
+      .then(async ([customersSnap, latestTokenSnap, todaySnap]) => {
+        if (!active) return;
 
-          setTodayIso(today);
-          setTokenDate((prev) => prev || today);
+        setTodayIso(today);
+        setTokenDate((prev) => prev || today);
+        setCustomers(
+          customersSnap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              name: String(data.name ?? "").trim(),
+              city: String(data.city ?? "").trim(),
+              state: String(data.state ?? "").trim(),
+              address: String(data.address ?? "").trim(),
+              bisLicensee: String(data.bisLicensee ?? "").trim(),
+              mobileNo: String(data.mobileNo ?? "").trim(),
+              mobileNo2: String(data.mobileNo2 ?? "").trim(),
+              gstin: String(data.gstin ?? "").trim(),
+              stationType:
+                data.stationType === "Out Station" ? "Out Station" : "Local",
+            };
+          })
+        );
 
-          setCities(
-            Array.from(
-              new Set(
-                citiesSnap.docs
-                  .map((d) => String(d.data().cityName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
-          setStates(
-            Array.from(
-              new Set(
-                statesSnap.docs
-                  .map((d) => String(d.data().stateName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
-          setCustomers(
-            customersSnap.docs.map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                name: String(data.name ?? "").trim(),
-                city: String(data.city ?? "").trim(),
-                state: String(data.state ?? "").trim(),
-                address: String(data.address ?? "").trim(),
-                bisLicensee: String(data.bisLicensee ?? "").trim(),
-                mobileNo: String(data.mobileNo ?? "").trim(),
-                mobileNo2: String(data.mobileNo2 ?? "").trim(),
-                gstin: String(data.gstin ?? "").trim(),
-                stationType:
-                  data.stationType === "Out Station" ? "Out Station" : "Local",
-              };
-            })
-          );
-
-          const totalTokens = totalCountSnap.data().count;
-          const latestSeqRaw = latestTokenSnap.docs[0]?.data()?.billSequence;
-          const latestSeq =
-            typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)
-              ? latestSeqRaw
-              : totalTokens;
-          const nextSeq = Math.max(latestSeq, totalTokens) + 1;
-          setBillSequence(nextSeq);
-          setBillNo(String(nextSeq));
-
-          const todays = todaySnap.docs
-            .map(mapDocToToken)
-            .sort((a, b) => b.createdAtMs - a.createdAtMs);
-          setTodayTokens(todays);
-          setIsLoading(false);
+        const latestSeqRaw = latestTokenSnap.docs[0]?.data()?.billSequence;
+        let nextSeq = 1;
+        if (!latestTokenSnap.empty) {
+          if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+            nextSeq = latestSeqRaw + 1;
+          } else {
+            const countSnap = await serverGetCount(
+              collection(db, "huidTokens"),
+              "huidTokens:countFallback"
+            );
+            nextSeq = countSnap.data().count + 1;
+          }
         }
-      )
+        if (!active) return;
+        setBillSequence(nextSeq);
+        setBillNo(String(nextSeq));
+
+        const todays = todaySnap.docs
+          .map(mapDocToToken)
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setTodayTokens(todays);
+        setIsLoading(false);
+      })
       .catch((err: unknown) => {
         if (!active) return;
         setTodayIso(today);
@@ -316,6 +305,7 @@ export function HuidTokenModule() {
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     if (!billNo.trim()) {
       toast.error("Bill No. is required.");
@@ -349,12 +339,17 @@ export function HuidTokenModule() {
       delivery,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       const currentToday = todayIso || getTodayIso();
 
       if (editingId) {
-        await updateDoc(doc(db, "huidTokens", editingId), payloadBase);
+        await serverUpdateDoc(
+          doc(db, "huidTokens", editingId),
+          payloadBase,
+          "huidTokens:update"
+        );
 
         const existing = todayTokens.find((t) => t.id === editingId);
         const updatedRecord: HuidTokenRecord = {
@@ -374,10 +369,14 @@ export function HuidTokenModule() {
         pendingFocusFirstRef.current = true;
       } else {
         const now = Timestamp.now();
-        const docRef = await addDoc(collection(db, "huidTokens"), {
-          ...payloadBase,
-          createdAt: now,
-        });
+        const docRef = await serverAddDoc(
+          collection(db, "huidTokens"),
+          {
+            ...payloadBase,
+            createdAt: now,
+          },
+          "huidTokens:create"
+        );
 
         const newRecord: HuidTokenRecord = {
           id: docRef.id,
@@ -399,6 +398,7 @@ export function HuidTokenModule() {
         err instanceof Error ? err.message : "Failed to save HUID Token."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -408,7 +408,10 @@ export function HuidTokenModule() {
     setIsDeleting(true);
 
     try {
-      await deleteDoc(doc(db, "huidTokens", deleteTarget.id));
+      await serverDeleteDoc(
+        doc(db, "huidTokens", deleteTarget.id),
+        "huidTokens:delete"
+      );
       const deletedId = deleteTarget.id;
 
       setTodayTokens((prev) => prev.filter((t) => t.id !== deletedId));
@@ -895,8 +898,6 @@ export function HuidTokenModule() {
 
       <QuickNewPartyModal
         open={newPartyOpen}
-        cityOptions={cities}
-        stateOptions={states}
         onClose={() => setNewPartyOpen(false)}
         onCreated={(newParty) => {
           setCustomers((prev) =>

@@ -8,40 +8,49 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   Timestamp,
-  updateDoc,
   where,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import {
+  serverAddDoc,
+  serverDeleteDoc,
+  serverGetCount,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { fetchBusinessSettings } from "@/lib/settings";
 import { SubMenuIcon } from "@/components/Icons";
-import {
-  ConfirmDeleteModal,
-  DeleteActionButton,
-  EditActionButton,
-} from "@/components/ActionButtons";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
-import {
-  QuickNewPartyModal,
-  type CustomerPartyOption,
-} from "@/components/QuickNewPartyModal";
+import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
+
+const QuickNewPartyModal = dynamic(
+  () =>
+    import("@/components/QuickNewPartyModal").then(
+      (m) => m.QuickNewPartyModal
+    ),
+  { ssr: false }
+);
 
 type PaymentMode = "Cash" | "RTGS";
 
@@ -130,23 +139,27 @@ function mapDocToReceipt(
 
 async function computeCustomerBalance(customerId: string): Promise<number> {
   const [hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
-    getDocs(
+    serverGetDocs(
       query(
         collection(db, "hallmarkingBills"),
         where("partyId", "==", customerId)
-      )
+      ),
+      "hallmarkingBills:balance"
     ),
-    getDocs(
+    serverGetDocs(
       query(
         collection(db, "testCertificateBills"),
         where("partyId", "==", customerId)
-      )
+      ),
+      "testCertificateBills:balance"
     ),
-    getDocs(
-      query(collection(db, "cashBills"), where("customerId", "==", customerId))
+    serverGetDocs(
+      query(collection(db, "cashBills"), where("customerId", "==", customerId)),
+      "cashBills:balance"
     ),
-    getDocs(
-      query(collection(db, "receipts"), where("ledgerId", "==", customerId))
+    serverGetDocs(
+      query(collection(db, "receipts"), where("ledgerId", "==", customerId)),
+      "receipts:balance"
     ),
   ]);
 
@@ -177,8 +190,6 @@ export function ReceiptModule() {
   const toast = useToast();
 
   // Reference data
-  const [cities, setCities] = useState<string[]>([]);
-  const [states, setStates] = useState<string[]>([]);
   const [customers, setCustomers] = useState<CustomerWithCategory[]>([]);
   const [defaultBankAccount, setDefaultBankAccount] = useState("");
   const [todayIso, setTodayIso] = useState("");
@@ -215,6 +226,7 @@ export function ReceiptModule() {
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     firstFieldRef.current?.focus();
@@ -222,25 +234,24 @@ export function ReceiptModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "cities"), orderBy("cityName", "asc"))),
-      getDocs(query(collection(db, "states"), orderBy("stateName", "asc"))),
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-      fetchBusinessSettings(),
-      getCountFromServer(collection(db, "receipts")),
-      getDocs(
-        query(collection(db, "receipts"), orderBy("createdAt", "desc"), limit(1))
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:list"
       ),
-      getDocs(
-        query(collection(db, "receipts"), where("entryDate", "==", today))
+      fetchBusinessSettings(),
+      serverGetDocs(
+        query(collection(db, "receipts"), orderBy("createdAt", "desc"), limit(1)),
+        "receipts:latestSeq"
+      ),
+      serverGetDocs(
+        query(collection(db, "receipts"), where("entryDate", "==", today)),
+        "receipts:today"
       ),
     ])
       .then(
-        ([
-          citiesSnap,
-          statesSnap,
+        async ([
           customersSnap,
           bizSettings,
-          totalCountSnap,
           latestReceiptSnap,
           todaySnap,
         ]) => {
@@ -250,24 +261,6 @@ export function ReceiptModule() {
           setEntryDate((prev) => prev || today);
           setDefaultBankAccount(bizSettings.bank.bankAccount);
 
-          setCities(
-            Array.from(
-              new Set(
-                citiesSnap.docs
-                  .map((d) => String(d.data().cityName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
-          setStates(
-            Array.from(
-              new Set(
-                statesSnap.docs
-                  .map((d) => String(d.data().stateName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
           setCustomers(
             customersSnap.docs.map((d) => {
               const data = d.data();
@@ -288,13 +281,20 @@ export function ReceiptModule() {
             })
           );
 
-          const totalReceipts = totalCountSnap.data().count;
           const latestSeqRaw = latestReceiptSnap.docs[0]?.data()?.entrySequence;
-          const latestSeq =
-            typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)
-              ? latestSeqRaw
-              : totalReceipts;
-          const nextSeq = Math.max(latestSeq, totalReceipts) + 1;
+          let nextSeq = 1;
+          if (!latestReceiptSnap.empty) {
+            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+              nextSeq = latestSeqRaw + 1;
+            } else {
+              const countSnap = await serverGetCount(
+                collection(db, "receipts"),
+                "receipts:countFallback"
+              );
+              nextSeq = countSnap.data().count + 1;
+            }
+          }
+          if (!active) return;
           setEntrySequence(nextSeq);
           setEntryNo(String(nextSeq));
 
@@ -444,6 +444,7 @@ export function ReceiptModule() {
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     if (!entryNo.trim()) {
       toast.error("Entry No. is required.");
@@ -492,12 +493,17 @@ export function ReceiptModule() {
       closingBalance: remainingBalance,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       const currentToday = todayIso || getTodayIso();
 
       if (editingId) {
-        await updateDoc(doc(db, "receipts", editingId), payloadBase);
+        await serverUpdateDoc(
+          doc(db, "receipts", editingId),
+          payloadBase,
+          "receipts:update"
+        );
 
         const existing = todayReceipts.find((r) => r.id === editingId);
         const updatedRecord: ReceiptRecord = {
@@ -517,10 +523,14 @@ export function ReceiptModule() {
         pendingFocusFirstRef.current = true;
       } else {
         const now = Timestamp.now();
-        const docRef = await addDoc(collection(db, "receipts"), {
-          ...payloadBase,
-          createdAt: now,
-        });
+        const docRef = await serverAddDoc(
+          collection(db, "receipts"),
+          {
+            ...payloadBase,
+            createdAt: now,
+          },
+          "receipts:create"
+        );
 
         const newRecord: ReceiptRecord = {
           id: docRef.id,
@@ -542,6 +552,7 @@ export function ReceiptModule() {
         err instanceof Error ? err.message : "Failed to save Receipt."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -551,7 +562,10 @@ export function ReceiptModule() {
     setIsDeleting(true);
 
     try {
-      await deleteDoc(doc(db, "receipts", deleteTarget.id));
+      await serverDeleteDoc(
+        doc(db, "receipts", deleteTarget.id),
+        "receipts:delete"
+      );
       const deletedId = deleteTarget.id;
 
       setTodayReceipts((prev) => prev.filter((r) => r.id !== deletedId));
@@ -1131,8 +1145,6 @@ export function ReceiptModule() {
 
       <QuickNewPartyModal
         open={newPartyOpen}
-        cityOptions={cities}
-        stateOptions={states}
         onClose={() => setNewPartyOpen(false)}
         onCreated={(newParty) => {
           const withCategory: CustomerWithCategory = {

@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { focusNextFormControl } from "@/lib/keyboardNav";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "@/components/Icons";
 
 export interface SelectOption {
@@ -64,6 +65,7 @@ export function SearchableSelect({
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(searchQuery, 100);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -81,14 +83,14 @@ export function SearchableSelect({
   const normalizedOptions = useMemo(() => normalizeOptions(options), [options]);
 
   const filteredOptions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     if (!q) return normalizedOptions;
     return normalizedOptions.filter(
       (opt) =>
         opt.label.toLowerCase().includes(q) ||
         opt.value.toLowerCase().includes(q)
     );
-  }, [normalizedOptions, searchQuery]);
+  }, [normalizedOptions, debouncedQuery]);
 
   const selectedOption = useMemo(
     () => normalizedOptions.find((opt) => opt.value === value) ?? null,

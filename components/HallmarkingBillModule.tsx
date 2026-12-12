@@ -7,18 +7,17 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverAddDoc, serverGetCount, serverGetDocs } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { amountToIndianWords } from "@/lib/numberToWords";
 import {
@@ -37,15 +36,27 @@ import { SearchableSelect, type SelectOption } from "@/components/SearchableSele
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
-import {
-  HallmarkingBillPrintModal,
-  type HallmarkingBillItem,
-  type PrintableHallmarkingBill,
+import type {
+  HallmarkingBillItem,
+  PrintableHallmarkingBill,
 } from "@/components/HallmarkingBillPrintModal";
-import {
-  QuickNewPartyModal,
-  type CustomerPartyOption,
-} from "@/components/QuickNewPartyModal";
+import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
+
+const HallmarkingBillPrintModal = dynamic(
+  () =>
+    import("@/components/HallmarkingBillPrintModal").then(
+      (m) => m.HallmarkingBillPrintModal
+    ),
+  { ssr: false }
+);
+
+const QuickNewPartyModal = dynamic(
+  () =>
+    import("@/components/QuickNewPartyModal").then(
+      (m) => m.QuickNewPartyModal
+    ),
+  { ssr: false }
+);
 
 interface ProductOption {
   id: string;
@@ -159,6 +170,7 @@ export function HallmarkingBillModule() {
   const productSelectRef = useRef<HTMLButtonElement>(null);
   const itemEntrySectionRef = useRef<HTMLDivElement>(null);
   const pendingFocusFirstRef = useRef(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     firstFieldRef.current?.focus();
@@ -166,30 +178,41 @@ export function HallmarkingBillModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "cities"), orderBy("cityName", "asc"))),
-      getDocs(query(collection(db, "states"), orderBy("stateName", "asc"))),
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-      getDocs(query(collection(db, "products"), orderBy("productName", "asc"))),
+      serverGetDocs(
+        query(collection(db, "cities"), orderBy("cityName", "asc")),
+        "cities:list"
+      ),
+      serverGetDocs(
+        query(collection(db, "states"), orderBy("stateName", "asc")),
+        "states:list"
+      ),
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:list"
+      ),
+      serverGetDocs(
+        query(collection(db, "products"), orderBy("productName", "asc")),
+        "products:list"
+      ),
       fetchBusinessSettings(),
       fetchModuleSettings(),
-      getCountFromServer(collection(db, "hallmarkingBills")),
-      getDocs(
+      serverGetDocs(
         query(
           collection(db, "hallmarkingBills"),
           orderBy("createdAt", "desc"),
           limit(1)
-        )
+        ),
+        "hallmarkingBills:latestSeq"
       ),
     ])
       .then(
-        ([
+        async ([
           citiesSnap,
           statesSnap,
           customersSnap,
           productsSnap,
           bizSettings,
           modSettings,
-          billsCountSnap,
           latestBillSnap,
         ]) => {
           if (!active) return;
@@ -262,13 +285,21 @@ export function HallmarkingBillModule() {
             };
           });
 
-          const totalBills = billsCountSnap.data().count;
           const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
-          const latestSeq =
-            typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)
-              ? latestSeqRaw
-              : totalBills;
-          setBillSequence(Math.max(latestSeq, totalBills) + 1);
+          let nextSeq = 1;
+          if (!latestBillSnap.empty) {
+            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+              nextSeq = latestSeqRaw + 1;
+            } else {
+              const countSnap = await serverGetCount(
+                collection(db, "hallmarkingBills"),
+                "hallmarkingBills:countFallback"
+              );
+              nextSeq = countSnap.data().count + 1;
+            }
+          }
+          if (!active) return;
+          setBillSequence(nextSeq);
           setBillDate((prev) => prev || getTodayIso());
           setIsLoading(false);
         }
@@ -529,6 +560,7 @@ export function HallmarkingBillModule() {
   };
 
   const handleSaveBill = async (shouldPrint: boolean) => {
+    if (isSubmittingRef.current) return;
     if (!partyName.trim()) {
       toast.error("Please select a Party Name.");
       return;
@@ -584,17 +616,22 @@ export function HallmarkingBillModule() {
       printPdf,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      await addDoc(collection(db, "hallmarkingBills"), {
-        ...printable,
-        billSequence,
-        partyId: selectedPartyId,
-        bankDetails: settings.bank,
-        businessInfo: settings.info,
-        businessGstNumber: settings.gst.gstNumber,
-        createdAt: Timestamp.now(),
-      });
+      await serverAddDoc(
+        collection(db, "hallmarkingBills"),
+        {
+          ...printable,
+          billSequence,
+          partyId: selectedPartyId,
+          bankDetails: settings.bank,
+          businessInfo: settings.info,
+          businessGstNumber: settings.gst.gstNumber,
+          createdAt: Timestamp.now(),
+        },
+        "hallmarkingBills:create"
+      );
 
       const nextSeq = billSequence + 1;
       resetBillForm(nextSeq);
@@ -613,6 +650,7 @@ export function HallmarkingBillModule() {
         err instanceof Error ? err.message : "Failed to save Hallmarking Bill."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };

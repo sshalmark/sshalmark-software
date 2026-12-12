@@ -7,18 +7,17 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverAddDoc, serverGetCount, serverGetDocs } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { amountToIndianWords } from "@/lib/numberToWords";
 import {
@@ -33,14 +32,24 @@ import { SearchableSelect, type SelectOption } from "@/components/SearchableSele
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
-import {
-  QuickNewPartyModal,
-  type CustomerPartyOption,
-} from "@/components/QuickNewPartyModal";
-import {
-  TestCertificateBillPrintModal,
-  type PrintableTestCertificateBill,
-} from "@/components/TestCertificateBillPrintModal";
+import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
+import type { PrintableTestCertificateBill } from "@/components/TestCertificateBillPrintModal";
+
+const QuickNewPartyModal = dynamic(
+  () =>
+    import("@/components/QuickNewPartyModal").then(
+      (m) => m.QuickNewPartyModal
+    ),
+  { ssr: false }
+);
+
+const TestCertificateBillPrintModal = dynamic(
+  () =>
+    import("@/components/TestCertificateBillPrintModal").then(
+      (m) => m.TestCertificateBillPrintModal
+    ),
+  { ssr: false }
+);
 
 const INITIAL_SETTINGS: AllBusinessSettings = {
   info: DEFAULT_INFO_SETTINGS,
@@ -175,6 +184,7 @@ export function TestCertificateBillModule() {
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
+  const isSubmittingRef = useRef(false);
 
   const applySettingsToForm = (biz: AllBusinessSettings) => {
     setBankCompanyName(biz.bank.companyName);
@@ -197,26 +207,34 @@ export function TestCertificateBillModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "cities"), orderBy("cityName", "asc"))),
-      getDocs(query(collection(db, "states"), orderBy("stateName", "asc"))),
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
+      serverGetDocs(
+        query(collection(db, "cities"), orderBy("cityName", "asc")),
+        "cities:list"
+      ),
+      serverGetDocs(
+        query(collection(db, "states"), orderBy("stateName", "asc")),
+        "states:list"
+      ),
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:list"
+      ),
       fetchBusinessSettings(),
-      getCountFromServer(collection(db, "testCertificateBills")),
-      getDocs(
+      serverGetDocs(
         query(
           collection(db, "testCertificateBills"),
           orderBy("createdAt", "desc"),
           limit(1)
-        )
+        ),
+        "testCertificateBills:latestSeq"
       ),
     ])
       .then(
-        ([
+        async ([
           citiesSnap,
           statesSnap,
           customersSnap,
           bizSettings,
-          billsCountSnap,
           latestBillSnap,
         ]) => {
           if (!active) return;
@@ -261,13 +279,20 @@ export function TestCertificateBillModule() {
           setSettings(bizSettings);
           applySettingsToForm(bizSettings);
 
-          const totalBills = billsCountSnap.data().count;
           const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
-          const latestSeq =
-            typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)
-              ? latestSeqRaw
-              : totalBills;
-          const nextSeq = Math.max(latestSeq, totalBills) + 1;
+          let nextSeq = 1;
+          if (!latestBillSnap.empty) {
+            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+              nextSeq = latestSeqRaw + 1;
+            } else {
+              const countSnap = await serverGetCount(
+                collection(db, "testCertificateBills"),
+                "testCertificateBills:countFallback"
+              );
+              nextSeq = countSnap.data().count + 1;
+            }
+          }
+          if (!active) return;
           setBillSequence(nextSeq);
           setBillNo(formatBillNo(nextSeq));
           setBillDate((prev) => prev || getTodayIso());
@@ -497,6 +522,7 @@ export function TestCertificateBillModule() {
   };
 
   const handleSaveBill = async (shouldPrint: boolean) => {
+    if (isSubmittingRef.current) return;
     if (!billNo.trim()) {
       toast.error("Bill No. is required.");
       firstFieldRef.current?.focus();
@@ -557,16 +583,21 @@ export function TestCertificateBillModule() {
       printPdf,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      await addDoc(collection(db, "testCertificateBills"), {
-        ...printable,
-        billSequence,
-        partyId: selectedPartyId,
-        businessInfo: settings.info,
-        businessGstNumber: settings.gst.gstNumber,
-        createdAt: Timestamp.now(),
-      });
+      await serverAddDoc(
+        collection(db, "testCertificateBills"),
+        {
+          ...printable,
+          billSequence,
+          partyId: selectedPartyId,
+          businessInfo: settings.info,
+          businessGstNumber: settings.gst.gstNumber,
+          createdAt: Timestamp.now(),
+        },
+        "testCertificateBills:create"
+      );
 
       const nextSeq = billSequence + 1;
       resetForm(nextSeq);
@@ -587,6 +618,7 @@ export function TestCertificateBillModule() {
           : "Failed to save Test Certificate Bill."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };

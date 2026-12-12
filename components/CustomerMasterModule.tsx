@@ -7,34 +7,38 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
-  getCountFromServer,
-  getDocs,
   limit,
   orderBy,
   query,
   startAfter,
   Timestamp,
-  updateDoc,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import {
+  serverAddDoc,
+  serverDeleteDoc,
+  serverGetCount,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { SubMenuIcon } from "@/components/Icons";
-import {
-  ConfirmDeleteModal,
-  DeleteActionButton,
-  EditActionButton,
-} from "@/components/ActionButtons";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
 
 const PAGE_SIZE = 24;
 
@@ -154,8 +158,8 @@ async function fetchCustomersPage(
     : query(colRef, orderBy("createdAt", "desc"), limit(PAGE_SIZE));
 
   const [snapshot, countSnap] = await Promise.all([
-    getDocs(pageQuery),
-    includeCount ? getCountFromServer(colRef) : Promise.resolve(null),
+    serverGetDocs(pageQuery, "customers:page"),
+    includeCount ? serverGetCount(colRef, "customers:count") : Promise.resolve(null),
   ]);
 
   return {
@@ -169,8 +173,14 @@ async function fetchDropdownOptions(): Promise<{
   states: string[];
 }> {
   const [citiesSnap, statesSnap] = await Promise.all([
-    getDocs(query(collection(db, "cities"), orderBy("cityName", "asc"))),
-    getDocs(query(collection(db, "states"), orderBy("stateName", "asc"))),
+    serverGetDocs(
+      query(collection(db, "cities"), orderBy("cityName", "asc")),
+      "cities:dropdown"
+    ),
+    serverGetDocs(
+      query(collection(db, "states"), orderBy("stateName", "asc")),
+      "states:dropdown"
+    ),
   ]);
 
   const cities = Array.from(
@@ -213,7 +223,7 @@ export function CustomerMasterModule() {
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
   >([null]);
-  const pageOneCacheRef = useRef<CustomerRecord[]>([]);
+  const isSubmittingRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const firstFieldRef = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -239,7 +249,6 @@ export function CustomerMasterModule() {
         if (!active) return;
         setItems(customerRes.records);
         setPageIndex(0);
-        pageOneCacheRef.current = customerRes.records;
         if (customerRes.count !== null) {
           setTotalCount(customerRes.count);
         }
@@ -328,6 +337,7 @@ export function CustomerMasterModule() {
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     const trimmedName = form.name.trim();
     if (!trimmedName) {
@@ -359,27 +369,34 @@ export function CustomerMasterModule() {
       stationType: form.stationType,
     };
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       if (editingId) {
-        await updateDoc(doc(db, "customers", editingId), { ...payload });
+        await serverUpdateDoc(
+          doc(db, "customers", editingId),
+          { ...payload },
+          "customers:update"
+        );
 
-        const updateList = (list: CustomerRecord[]) =>
-          list.map((row) =>
+        setItems((prev) =>
+          prev.map((row) =>
             row.id === editingId ? { ...row, ...payload } : row
-          );
-
-        setItems((prev) => updateList(prev));
-        pageOneCacheRef.current = updateList(pageOneCacheRef.current);
+          )
+        );
         resetForm();
         toast.success("Customer updated successfully.");
         pendingFocusFirstRef.current = true;
       } else {
         const now = Timestamp.now();
-        const docRef = await addDoc(collection(db, "customers"), {
-          ...payload,
-          createdAt: now,
-        });
+        const docRef = await serverAddDoc(
+          collection(db, "customers"),
+          {
+            ...payload,
+            createdAt: now,
+          },
+          "customers:create"
+        );
 
         const newRecord: CustomerRecord = {
           id: docRef.id,
@@ -387,16 +404,13 @@ export function CustomerMasterModule() {
           createdAtMs: now.toMillis(),
         };
 
-        // Add directly to list without re-fetching all customers
-        const updatedPageOne = [newRecord, ...pageOneCacheRef.current].slice(
-          0,
-          PAGE_SIZE
-        );
-        pageOneCacheRef.current = updatedPageOne;
-        cursorsRef.current = [null];
-        setPageIndex(0);
-        setItems(updatedPageOne);
         setTotalCount((prev) => (prev ?? 0) + 1);
+        if (pageIndex === 0) {
+          setItems((prev) => [newRecord, ...prev].slice(0, PAGE_SIZE));
+        } else {
+          cursorsRef.current = [null];
+          void navigateToPage(0, null);
+        }
 
         resetForm();
         toast.success("Customer saved successfully.");
@@ -407,6 +421,7 @@ export function CustomerMasterModule() {
         err instanceof Error ? err.message : "Unable to save customer.";
       toast.error(message);
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -421,9 +436,6 @@ export function CustomerMasterModule() {
       const { records } = await fetchCustomersPage(cursor, false);
       setItems(records);
       setPageIndex(targetPage);
-      if (targetPage === 0) {
-        pageOneCacheRef.current = records;
-      }
     } catch (err) {
       const message =
         err instanceof Error
@@ -441,15 +453,14 @@ export function CustomerMasterModule() {
     setFetchError(null);
 
     try {
-      await deleteDoc(doc(db, "customers", deleteTarget.id));
+      await serverDeleteDoc(
+        doc(db, "customers", deleteTarget.id),
+        "customers:delete"
+      );
 
       const deletedId = deleteTarget.id;
       const nextTotal = Math.max(0, (totalCount ?? items.length) - 1);
       const remainingOnPage = items.filter((row) => row.id !== deletedId);
-
-      pageOneCacheRef.current = pageOneCacheRef.current.filter(
-        (row) => row.id !== deletedId
-      );
 
       if (editingId === deletedId) {
         resetForm();

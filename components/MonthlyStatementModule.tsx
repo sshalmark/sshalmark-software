@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   where,
@@ -12,6 +11,7 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
@@ -143,7 +143,7 @@ async function fetchHallmarkingBillsInRange(
             )
           : query(colRef, orderBy("billDate", "asc"));
 
-  const snap = await getDocs(q);
+  const snap = await serverGetDocs(q, "hallmarkingBills:monthlyStatement");
   return snap.docs.map(mapDocToBill);
 }
 

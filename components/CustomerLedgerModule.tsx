@@ -4,13 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   Timestamp,
   where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -105,17 +105,26 @@ async function fetchCustomerEntries(
 ): Promise<RawLedgerEntry[]> {
   if (mode === "cash-customer") {
     const [cbSnap, rcSnap, crSnap] = await Promise.all([
-      getDocs(
-        query(collection(db, "cashBills"), where("customerId", "==", customerId))
+      serverGetDocs(
+        query(
+          collection(db, "cashBills"),
+          where("customerId", "==", customerId)
+        ),
+        "cashBills:cashLedger"
       ),
-      getDocs(
-        query(collection(db, "receipts"), where("ledgerId", "==", customerId))
+      serverGetDocs(
+        query(
+          collection(db, "receipts"),
+          where("ledgerId", "==", customerId)
+        ),
+        "receipts:cashLedger"
       ),
-      getDocs(
+      serverGetDocs(
         query(
           collection(db, "cashReceipts"),
           where("customerId", "==", customerId)
-        )
+        ),
+        "cashReceipts:cashLedger"
       ),
     ]);
 
@@ -189,23 +198,27 @@ async function fetchCustomerEntries(
   }
 
   const [hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
-    getDocs(
+    serverGetDocs(
       query(
         collection(db, "hallmarkingBills"),
         where("partyId", "==", customerId)
-      )
+      ),
+      "hallmarkingBills:ledger"
     ),
-    getDocs(
+    serverGetDocs(
       query(
         collection(db, "testCertificateBills"),
         where("partyId", "==", customerId)
-      )
+      ),
+      "testCertificateBills:ledger"
     ),
-    getDocs(
-      query(collection(db, "cashBills"), where("customerId", "==", customerId))
+    serverGetDocs(
+      query(collection(db, "cashBills"), where("customerId", "==", customerId)),
+      "cashBills:ledger"
     ),
-    getDocs(
-      query(collection(db, "receipts"), where("ledgerId", "==", customerId))
+    serverGetDocs(
+      query(collection(db, "receipts"), where("ledgerId", "==", customerId)),
+      "receipts:ledger"
     ),
   ]);
 
@@ -324,7 +337,10 @@ export function CustomerLedgerModule({
     const today = getTodayIso();
     let active = true;
 
-    getDocs(query(collection(db, "customers"), orderBy("name", "asc")))
+    serverGetDocs(
+      query(collection(db, "customers"), orderBy("name", "asc")),
+      "customers:ledgerDropdown"
+    )
       .then((snap) => {
         if (!active) return;
         setFromDate(fyStart);

@@ -4,14 +4,15 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   Timestamp,
+  where,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
@@ -122,7 +123,22 @@ function mapCollectionDocs(
   }
 }
 
-async function fetchCashBookDataset(): Promise<CashBookDataset> {
+async function fetchCashBookDataset(
+  fromDate: string,
+  toDate: string,
+  includeFullOutstanding: boolean
+): Promise<CashBookDataset> {
+  const billRangeQuery = (colName: "hallmarkingBills" | "testCertificateBills") => {
+    const ref = collection(db, colName);
+    if (!includeFullOutstanding && fromDate && toDate) {
+      return query(ref, where("billDate", ">=", fromDate), where("billDate", "<=", toDate));
+    }
+    if (toDate) {
+      return query(ref, where("billDate", "<=", toDate));
+    }
+    return ref;
+  };
+
   const [
     custSnap,
     cbSnap,
@@ -134,15 +150,47 @@ async function fetchCashBookDataset(): Promise<CashBookDataset> {
     tcSnap,
     huidSnap,
   ] = await Promise.all([
-    getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-    getDocs(collection(db, "cashBills")),
-    getDocs(collection(db, "receipts")),
-    getDocs(collection(db, "cashReceipts")),
-    getDocs(collection(db, "expenses")),
-    getDocs(collection(db, "bankEntries")),
-    getDocs(collection(db, "hallmarkingBills")),
-    getDocs(collection(db, "testCertificateBills")),
-    getDocs(collection(db, "huidTokens")),
+    serverGetDocs(
+      query(collection(db, "customers"), orderBy("name", "asc")),
+      "customers:cashBook"
+    ),
+    serverGetDocs(
+      toDate
+        ? query(collection(db, "cashBills"), where("billDate", "<=", toDate))
+        : collection(db, "cashBills"),
+      "cashBills:cashBook"
+    ),
+    serverGetDocs(
+      toDate
+        ? query(collection(db, "receipts"), where("entryDate", "<=", toDate))
+        : collection(db, "receipts"),
+      "receipts:cashBook"
+    ),
+    serverGetDocs(
+      toDate
+        ? query(collection(db, "cashReceipts"), where("entryDate", "<=", toDate))
+        : collection(db, "cashReceipts"),
+      "cashReceipts:cashBook"
+    ),
+    serverGetDocs(collection(db, "expenses"), "expenses:cashBook"),
+    serverGetDocs(collection(db, "bankEntries"), "bankEntries:cashBook"),
+    serverGetDocs(billRangeQuery("hallmarkingBills"), "hallmarkingBills:cashBook"),
+    serverGetDocs(
+      billRangeQuery("testCertificateBills"),
+      "testCertificateBills:cashBook"
+    ),
+    serverGetDocs(
+      fromDate && toDate
+        ? query(
+            collection(db, "huidTokens"),
+            where("tokenDate", ">=", fromDate),
+            where("tokenDate", "<=", toDate)
+          )
+        : toDate
+          ? query(collection(db, "huidTokens"), where("tokenDate", "<=", toDate))
+          : collection(db, "huidTokens"),
+      "huidTokens:cashBook"
+    ),
   ]);
 
   const customers: CustomerBase[] = custSnap.docs.map((d) => ({
@@ -494,7 +542,7 @@ export function CashBookModule() {
     const today = getTodayIso();
     let active = true;
 
-    fetchCashBookDataset()
+    fetchCashBookDataset(today, today, false)
       .then((data) => {
         if (!active) return;
         setFromDate(today);
@@ -517,15 +565,23 @@ export function CashBookModule() {
     };
   }, [toast]);
 
-  const handleShow = async () => {
-    if (fromDate && toDate && fromDate > toDate) {
+  const handleShow = async (
+    nextFrom = fromDate,
+    nextTo = toDate,
+    nextTotalOutstanding = totalOutstanding
+  ) => {
+    if (nextFrom && nextTo && nextFrom > nextTo) {
       toast.error("From date cannot be later than To date.");
       return;
     }
 
     setIsRefreshing(true);
     try {
-      const fresh = await fetchCashBookDataset();
+      const fresh = await fetchCashBookDataset(
+        nextFrom,
+        nextTo,
+        nextTotalOutstanding
+      );
       setDataset(fresh);
     } catch (err) {
       toast.error(
@@ -556,6 +612,7 @@ export function CashBookModule() {
     setToDate(today);
     setCashPrintOnly(false);
     setTotalOutstanding(false);
+    void handleShow(today, today, false);
     toast.info("Cash Book reset to today.");
   };
 
@@ -1197,7 +1254,11 @@ export function CashBookModule() {
                 <input
                   type="checkbox"
                   checked={totalOutstanding}
-                  onChange={(e) => setTotalOutstanding(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setTotalOutstanding(checked);
+                    void handleShow(fromDate, toDate, checked);
+                  }}
                   className="h-3.5 w-3.5 rounded border-[#d4d4d8] accent-[#18a957]"
                 />
                 <span>2 Total Outstanding</span>

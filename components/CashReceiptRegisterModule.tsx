@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   Timestamp,
@@ -13,6 +12,7 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -112,7 +112,7 @@ async function fetchCashReceiptsInRange(
             )
           : query(colRef, orderBy("entryDate", "desc"));
 
-  const snap = await getDocs(q);
+  const snap = await serverGetDocs(q, "cashReceipts:register");
   return snap.docs
     .map(mapDocToCashReceiptRow)
     .sort((a, b) => {
@@ -143,7 +143,10 @@ export function CashReceiptRegisterModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:cashReceiptReg"
+      ),
       fetchCashReceiptsInRange(today, today),
     ])
       .then(([custSnap, receiptRows]) => {

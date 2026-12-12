@@ -1,15 +1,38 @@
 import { NextResponse } from "next/server";
 
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+  Pragma: "no-cache",
+  Expires: "0",
+} as const;
+
+function jsonNoStore(
+  body: Record<string, unknown>,
+  status: number,
+  startedAt: number
+) {
+  const durationMs = Math.round((performance.now() - startedAt) * 100) / 100;
+  return NextResponse.json(body, {
+    status,
+    headers: {
+      ...NO_STORE_HEADERS,
+      "X-Response-Time-Ms": String(durationMs),
+    },
+  });
+}
+
 export async function POST(request: Request) {
+  const startedAt = performance.now();
   const privateKey = process.env.IMAGEKIT_PRIVATE_KEY?.trim();
 
   if (!privateKey || !privateKey.startsWith("private_")) {
-    return NextResponse.json(
+    return jsonNoStore(
       {
         error:
           "ImageKit credentials are not configured properly. Ensure IMAGEKIT_PRIVATE_KEY starts with private_ in .env and restart the server.",
       },
-      { status: 500 }
+      500,
+      startedAt
     );
   }
 
@@ -17,24 +40,23 @@ export async function POST(request: Request) {
   try {
     formData = await request.formData();
   } catch {
-    return NextResponse.json(
-      { error: "Invalid multipart form data." },
-      { status: 400 }
-    );
+    return jsonNoStore({ error: "Invalid multipart form data." }, 400, startedAt);
   }
 
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: "Please select a valid image file to upload." },
-      { status: 400 }
+      400,
+      startedAt
     );
   }
 
   if (!file.type.startsWith("image/")) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: "Only image files are supported for the business logo." },
-      { status: 400 }
+      400,
+      startedAt
     );
   }
 
@@ -49,6 +71,7 @@ export async function POST(request: Request) {
   try {
     const res = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
       method: "POST",
+      cache: "no-store",
       headers: {
         Authorization: authHeader,
       },
@@ -63,29 +86,35 @@ export async function POST(request: Request) {
     };
 
     if (!res.ok || !data.url) {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             data.message || `ImageKit upload failed with status ${res.status}.`,
         },
-        { status: res.status || 502 }
+        res.status || 502,
+        startedAt
       );
     }
 
-    return NextResponse.json({
-      url: data.url,
-      fileId: data.fileId ?? "",
-      name: data.name ?? file.name,
-    });
+    return jsonNoStore(
+      {
+        url: data.url,
+        fileId: data.fileId ?? "",
+        name: data.name ?? file.name,
+      },
+      200,
+      startedAt
+    );
   } catch (err) {
-    return NextResponse.json(
+    return jsonNoStore(
       {
         error:
           err instanceof Error
             ? err.message
             : "Failed to upload logo to ImageKit.",
       },
-      { status: 502 }
+      502,
+      startedAt
     );
   }
 }

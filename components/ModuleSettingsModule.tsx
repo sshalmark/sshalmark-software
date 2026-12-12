@@ -8,8 +8,9 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import Link from "next/link";
-import { doc, setDoc, Timestamp } from "firebase/firestore";
+import { doc, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverSetDoc } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { fetchModuleSettings } from "@/lib/settings";
 import { SubMenuIcon } from "@/components/Icons";
@@ -42,6 +43,7 @@ export function ModuleSettingsModule() {
   const [isSaving, setIsSaving] = useState(false);
 
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -79,6 +81,7 @@ export function ModuleSettingsModule() {
 
   const handleSaveHallmarkBill = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     if (rateValue === "" || c2Value === "") {
       toast.error("Please enter both Rate Value and C2 Value.");
@@ -98,9 +101,10 @@ export function ModuleSettingsModule() {
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      await setDoc(
+      await serverSetDoc(
         doc(db, "settings", "modules"),
         {
           hallmarkBill: {
@@ -109,7 +113,8 @@ export function ModuleSettingsModule() {
           },
           updatedAt: Timestamp.now(),
         },
-        { merge: true }
+        { merge: true },
+        "settings/modules"
       );
       toast.success("Hallmark Bill module settings saved.");
     } catch (err) {
@@ -117,6 +122,7 @@ export function ModuleSettingsModule() {
         err instanceof Error ? err.message : "Failed to save module settings."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };

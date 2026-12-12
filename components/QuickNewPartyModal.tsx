@@ -2,13 +2,15 @@
 
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { addDoc, collection, Timestamp } from "firebase/firestore";
+import { collection, orderBy, query, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverAddDoc, serverGetDocs } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { CloseIcon } from "@/components/Icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
@@ -29,16 +31,16 @@ export interface CustomerPartyOption {
 
 interface QuickNewPartyModalProps {
   open: boolean;
-  cityOptions: string[];
-  stateOptions: string[];
+  cityOptions?: string[];
+  stateOptions?: string[];
   onClose: () => void;
   onCreated: (party: CustomerPartyOption) => void;
 }
 
 export function QuickNewPartyModal({
   open,
-  cityOptions,
-  stateOptions,
+  cityOptions: propCityOptions = [],
+  stateOptions: propStateOptions = [],
   onClose,
   onCreated,
 }: QuickNewPartyModalProps) {
@@ -53,18 +55,81 @@ export function QuickNewPartyModal({
   const [stationType, setStationType] = useState<"Local" | "Out Station">(
     "Local"
   );
+  const [fetchedCities, setFetchedCities] = useState<string[]>([]);
+  const [fetchedStates, setFetchedStates] = useState<string[]>([]);
 
   const [isSaving, setIsSaving] = useState(false);
 
   const nameRef = useRef<HTMLInputElement>(null);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    let active = true;
     const timer = setTimeout(() => {
       nameRef.current?.focus();
     }, 20);
-    return () => clearTimeout(timer);
-  }, [open]);
+
+    if (propCityOptions.length === 0 || propStateOptions.length === 0) {
+      Promise.all([
+        propCityOptions.length === 0
+          ? serverGetDocs(
+              query(collection(db, "cities"), orderBy("cityName", "asc")),
+              "cities:quickParty"
+            )
+          : Promise.resolve(null),
+        propStateOptions.length === 0
+          ? serverGetDocs(
+              query(collection(db, "states"), orderBy("stateName", "asc")),
+              "states:quickParty"
+            )
+          : Promise.resolve(null),
+      ])
+        .then(([citiesSnap, statesSnap]) => {
+          if (!active) return;
+          if (citiesSnap) {
+            setFetchedCities(
+              Array.from(
+                new Set(
+                  citiesSnap.docs
+                    .map((d) => String(d.data().cityName ?? "").trim())
+                    .filter(Boolean)
+                )
+              )
+            );
+          }
+          if (statesSnap) {
+            setFetchedStates(
+              Array.from(
+                new Set(
+                  statesSnap.docs
+                    .map((d) => String(d.data().stateName ?? "").trim())
+                    .filter(Boolean)
+                )
+              )
+            );
+          }
+        })
+        .catch(() => {
+          // Ignore lazy option errors; user can retry or navigate masters.
+        });
+    }
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [open, propCityOptions.length, propStateOptions.length]);
+
+  const cityOptions = useMemo(
+    () => (propCityOptions.length > 0 ? propCityOptions : fetchedCities),
+    [propCityOptions, fetchedCities]
+  );
+
+  const stateOptions = useMemo(
+    () => (propStateOptions.length > 0 ? propStateOptions : fetchedStates),
+    [propStateOptions, fetchedStates]
+  );
 
   if (!open) return null;
 
@@ -86,6 +151,7 @@ export function QuickNewPartyModal({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
 
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -94,6 +160,7 @@ export function QuickNewPartyModal({
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       const payload = {
@@ -115,7 +182,11 @@ export function QuickNewPartyModal({
         createdAt: Timestamp.now(),
       };
 
-      const docRef = await addDoc(collection(db, "customers"), payload);
+      const docRef = await serverAddDoc(
+        collection(db, "customers"),
+        payload,
+        "customers:quickCreate"
+      );
 
       onCreated({
         id: docRef.id,
@@ -145,6 +216,7 @@ export function QuickNewPartyModal({
         err instanceof Error ? err.message : "Failed to save new party."
       );
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };

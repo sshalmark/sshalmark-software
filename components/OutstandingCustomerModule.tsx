@@ -4,12 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -72,32 +73,39 @@ async function fetchOutstandingData(asOfDate: string): Promise<{
   creditsById: Record<string, number>;
 }> {
   const [custSnap, hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
-    getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
-    getDocs(
+    serverGetDocs(
+      query(collection(db, "customers"), orderBy("name", "asc")),
+      "customers:outstanding"
+    ),
+    serverGetDocs(
       asOfDate
         ? query(
             collection(db, "hallmarkingBills"),
             where("billDate", "<=", asOfDate)
           )
-        : collection(db, "hallmarkingBills")
+        : collection(db, "hallmarkingBills"),
+      "hallmarkingBills:outstanding"
     ),
-    getDocs(
+    serverGetDocs(
       asOfDate
         ? query(
             collection(db, "testCertificateBills"),
             where("billDate", "<=", asOfDate)
           )
-        : collection(db, "testCertificateBills")
+        : collection(db, "testCertificateBills"),
+      "testCertificateBills:outstanding"
     ),
-    getDocs(
+    serverGetDocs(
       asOfDate
         ? query(collection(db, "cashBills"), where("billDate", "<=", asOfDate))
-        : collection(db, "cashBills")
+        : collection(db, "cashBills"),
+      "cashBills:outstanding"
     ),
-    getDocs(
+    serverGetDocs(
       asOfDate
         ? query(collection(db, "receipts"), where("entryDate", "<=", asOfDate))
-        : collection(db, "receipts")
+        : collection(db, "receipts"),
+      "receipts:outstanding"
     ),
   ]);
 
@@ -158,6 +166,7 @@ export function OutstandingCustomerModule() {
   // Filters
   const [groupName, setGroupName] = useState("Customer");
   const [searchName, setSearchName] = useState("");
+  const debouncedSearchName = useDebouncedValue(searchName, 160);
   const [asOfDate, setAsOfDate] = useState("");
   const [showZeroBalances, setShowZeroBalances] = useState(false);
 
@@ -237,7 +246,7 @@ export function OutstandingCustomerModule() {
   }, [customers]);
 
   const allOutstandingRows = useMemo<OutstandingRow[]>(() => {
-    const q = searchName.trim().toLowerCase();
+    const q = debouncedSearchName.trim().toLowerCase();
 
     const rows: OutstandingRow[] = [];
     for (const cust of customers) {
@@ -280,7 +289,7 @@ export function OutstandingCustomerModule() {
     }
 
     return rows;
-  }, [creditsById, customers, debitsById, groupName, searchName, showZeroBalances]);
+  }, [creditsById, customers, debitsById, groupName, debouncedSearchName, showZeroBalances]);
 
   const totals = useMemo(() => {
     let totalJama = 0;

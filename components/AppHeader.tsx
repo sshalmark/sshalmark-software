@@ -8,6 +8,7 @@ import {
   NAVIGATION_MENU,
   type MenuCategoryId,
 } from "@/lib/navigation";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import {
   ArrowRightIcon,
   BrandMark,
@@ -26,6 +27,7 @@ export function AppHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(searchQuery, 120);
   const [openMenuId, setOpenMenuId] = useState<MenuCategoryId | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -135,7 +137,7 @@ export function AppHeader() {
   }, [pathname]);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     if (!q) return ALL_SUBMENU_ITEMS;
     return ALL_SUBMENU_ITEMS.filter(
       (item) =>
@@ -143,7 +145,7 @@ export function AppHeader() {
         item.categoryLabel.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q)
     );
-  }, [searchQuery]);
+  }, [debouncedQuery]);
 
   return (
     <>

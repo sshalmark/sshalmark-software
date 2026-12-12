@@ -4,15 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
-  getDocs,
   orderBy,
   query,
   Timestamp,
   where,
   type DocumentData,
+  type QueryConstraint,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { serverGetDocs } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -116,29 +117,15 @@ async function fetchReceiptsInRange(
   toDate: string
 ): Promise<RegisterReceiptRow[]> {
   const colRef = collection(db, "receipts");
-  const q =
-    fromDate && toDate
-      ? query(
-          colRef,
-          where("entryDate", ">=", fromDate),
-          where("entryDate", "<=", toDate),
-          orderBy("entryDate", "desc")
-        )
-      : fromDate
-        ? query(
-            colRef,
-            where("entryDate", ">=", fromDate),
-            orderBy("entryDate", "desc")
-          )
-        : toDate
-          ? query(
-              colRef,
-              where("entryDate", "<=", toDate),
-              orderBy("entryDate", "desc")
-            )
-          : query(colRef, orderBy("entryDate", "desc"));
+  const constraints: QueryConstraint[] = [];
+  if (fromDate) constraints.push(where("entryDate", ">=", fromDate));
+  if (toDate) constraints.push(where("entryDate", "<=", toDate));
+  constraints.push(orderBy("entryDate", "desc"));
 
-  const snap = await getDocs(q);
+  const snap = await serverGetDocs(
+    query(colRef, ...constraints),
+    "receipts:register"
+  );
   return snap.docs
     .map(mapDocToRegisterRow)
     .sort((a, b) => {
@@ -170,7 +157,10 @@ export function ReceiptRegisterModule() {
     let active = true;
 
     Promise.all([
-      getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:receiptReg"
+      ),
       fetchReceiptsInRange(today, today),
     ])
       .then(([custSnap, receiptRows]) => {
