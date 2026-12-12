@@ -12,7 +12,6 @@ import Link from "next/link";
 import {
   collection,
   doc,
-  limit,
   orderBy,
   query,
   Timestamp,
@@ -24,7 +23,6 @@ import { db } from "@/lib/firebase";
 import {
   serverAddDoc,
   serverDeleteDoc,
-  serverGetCount,
   serverGetDocs,
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
@@ -35,11 +33,16 @@ import {
   fetchBusinessSettings,
   type BusinessInfoSettings,
 } from "@/lib/settings";
+import {
+  buildCashBillEscPosPayload,
+  openBrowserCashBillThermalPrint,
+} from "@/lib/thermalPrinter";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
+import { usePrinter } from "@/components/PrinterProvider";
 import { useToast } from "@/components/ToastProvider";
 import type { CustomerPartyOption } from "@/components/QuickNewPartyModal";
 import type { CashBillRecord } from "@/components/CashBillPrintModal";
@@ -57,19 +60,18 @@ const QuickNewPartyModal = dynamic(
   { ssr: false }
 );
 
-const CashBillPrintModal = dynamic(
-  () =>
-    import("@/components/CashBillPrintModal").then(
-      (m) => m.CashBillPrintModal
-    ),
-  { ssr: false }
-);
-
-type PaymentType = "Cash" | "Credit" | "Delivery";
+type PaymentType = "Cash" | "Credit";
 type CardPaperType = "Card" | "Paper";
 
-function formatBillNo(seq: number): string {
-  return `CB-${String(seq).padStart(4, "0")}`;
+function getMonthYearKey(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})/.exec(isoDate);
+  if (match) return `${match[2]}${match[1]}`;
+  const now = new Date();
+  return `${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}`;
+}
+
+function formatBillNo(monthKey: string, seq: number): string {
+  return `${monthKey}${Math.max(1, seq)}`;
 }
 
 function roundTwo(n: number): number {
@@ -103,21 +105,31 @@ function mapDocToCashBill(
 ): CashBillRecord {
   const d = docSnap.data();
   const paymentRaw = d.paymentType;
-  const paymentType: PaymentType =
+  const paymentType: "Cash" | "Credit" | "Delivery" =
     paymentRaw === "Credit" || paymentRaw === "Delivery" ? paymentRaw : "Cash";
+  const delivered =
+    typeof d.delivered === "boolean"
+      ? d.delivered
+      : paymentRaw === "Delivery";
   const cardPaperType: CardPaperType =
     d.cardPaperType === "Paper" ? "Paper" : "Card";
+  const billDate = String(d.billDate ?? "");
 
   return {
     id: docSnap.id,
+    billMonthKey:
+      typeof d.billMonthKey === "string" && d.billMonthKey
+        ? d.billMonthKey
+        : getMonthYearKey(billDate),
     billSequence: typeof d.billSequence === "number" ? d.billSequence : 0,
     billNo: String(d.billNo ?? ""),
-    billDate: String(d.billDate ?? ""),
+    billDate,
     customerId: String(d.customerId ?? ""),
     customerName: String(d.customerName ?? ""),
     cell: String(d.cell ?? ""),
     seal: String(d.seal ?? ""),
     paymentType,
+    delivered,
     noOfItems: Number(d.noOfItems ?? 0),
     totalWeight: Number(d.totalWeight ?? 0),
     cardOrPaper: String(d.cardOrPaper ?? ""),
@@ -144,6 +156,7 @@ function mapDocToCashBill(
 
 export function CashBillModule() {
   const toast = useToast();
+  const { connectedPrinter, printEscPos, openPrinterModal } = usePrinter();
 
   // Reference data
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
@@ -153,16 +166,18 @@ export function CashBillModule() {
   const [todayIso, setTodayIso] = useState("");
 
   // 1. Bill & Customer Details
+  const [billMonthKey, setBillMonthKey] = useState("");
   const [billSequence, setBillSequence] = useState(1);
-  const [billNo, setBillNo] = useState(formatBillNo(1));
+  const [billNo, setBillNo] = useState("");
   const [billDate, setBillDate] = useState("");
   const [customerId, setCustomerId] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [cell, setCell] = useState("");
   const [seal, setSeal] = useState("");
 
-  // 2. Payment Type Options
-  const [paymentType, setPaymentType] = useState<PaymentType>("Cash");
+  // 2. Payment Type Options (Mandatory, no default) + Delivery Checkbox
+  const [paymentType, setPaymentType] = useState<PaymentType | "">("");
+  const [delivered, setDelivered] = useState(false);
 
   // 3. Item Details
   const [noOfItems, setNoOfItems] = useState("");
@@ -201,7 +216,6 @@ export function CashBillModule() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [newPartyOpen, setNewPartyOpen] = useState(false);
-  const [printBill, setPrintBill] = useState<CashBillRecord | null>(null);
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
@@ -210,6 +224,7 @@ export function CashBillModule() {
   useEffect(() => {
     firstFieldRef.current?.focus();
     const today = getTodayIso();
+    const currentMonthKey = getMonthYearKey(today);
     let active = true;
 
     Promise.all([
@@ -219,8 +234,11 @@ export function CashBillModule() {
       ),
       fetchBusinessSettings(),
       serverGetDocs(
-        query(collection(db, "cashBills"), orderBy("createdAt", "desc"), limit(1)),
-        "cashBills:latestSeq"
+        query(
+          collection(db, "cashBills"),
+          where("billMonthKey", "==", currentMonthKey)
+        ),
+        "cashBills:monthSeq"
       ),
       serverGetDocs(
         query(collection(db, "cashBills"), where("billDate", "==", today)),
@@ -228,10 +246,10 @@ export function CashBillModule() {
       ),
     ])
       .then(
-        async ([
+        ([
           customersSnap,
           bizSettings,
-          latestBillSnap,
+          monthBillsSnap,
           todaySnap,
         ]) => {
           if (!active) return;
@@ -259,22 +277,18 @@ export function CashBillModule() {
             })
           );
 
-          const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
-          let nextSeq = 1;
-          if (!latestBillSnap.empty) {
-            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
-              nextSeq = latestSeqRaw + 1;
-            } else {
-              const countSnap = await serverGetCount(
-                collection(db, "cashBills"),
-                "cashBills:countFallback"
-              );
-              nextSeq = countSnap.data().count + 1;
+          let maxSeq = 0;
+          for (const docSnap of monthBillsSnap.docs) {
+            const seqRaw = docSnap.data().billSequence;
+            if (typeof seqRaw === "number" && Number.isFinite(seqRaw) && seqRaw > maxSeq) {
+              maxSeq = seqRaw;
             }
           }
-          if (!active) return;
+          const nextSeq = maxSeq + 1;
+
+          setBillMonthKey(currentMonthKey);
           setBillSequence(nextSeq);
-          setBillNo(formatBillNo(nextSeq));
+          setBillNo(formatBillNo(currentMonthKey, nextSeq));
 
           const todays = todaySnap.docs
             .map(mapDocToCashBill)
@@ -287,6 +301,9 @@ export function CashBillModule() {
         if (!active) return;
         setTodayIso(today);
         setBillDate((prev) => prev || today);
+        setBillMonthKey(currentMonthKey);
+        setBillSequence(1);
+        setBillNo(formatBillNo(currentMonthKey, 1));
         toast.error(
           err instanceof Error ? err.message : "Failed to load Cash Bill data."
         );
@@ -299,11 +316,45 @@ export function CashBillModule() {
   }, [toast]);
 
   useEffect(() => {
-    if (!isSaving && pendingFocusFirstRef.current && !printBill) {
+    if (!isSaving && pendingFocusFirstRef.current) {
       pendingFocusFirstRef.current = false;
       firstFieldRef.current?.focus();
     }
-  }, [isSaving, printBill]);
+  }, [isSaving]);
+
+  const handleBillDateChange = async (nextDate: string) => {
+    setBillDate(nextDate);
+    if (editingBillId || !nextDate) return;
+
+    const targetMonthKey = getMonthYearKey(nextDate);
+    if (targetMonthKey === billMonthKey) return;
+
+    try {
+      const snap = await serverGetDocs(
+        query(
+          collection(db, "cashBills"),
+          where("billMonthKey", "==", targetMonthKey)
+        ),
+        "cashBills:monthSeqSwitch"
+      );
+      let maxSeq = 0;
+      for (const docSnap of snap.docs) {
+        const seqRaw = docSnap.data().billSequence;
+        if (typeof seqRaw === "number" && Number.isFinite(seqRaw) && seqRaw > maxSeq) {
+          maxSeq = seqRaw;
+        }
+      }
+      const nextSeq = maxSeq + 1;
+      setBillMonthKey(targetMonthKey);
+      setBillSequence(nextSeq);
+      setBillNo(formatBillNo(targetMonthKey, nextSeq));
+    } catch {
+      const nextSeq = 1;
+      setBillMonthKey(targetMonthKey);
+      setBillSequence(nextSeq);
+      setBillNo(formatBillNo(targetMonthKey, nextSeq));
+    }
+  };
 
   const customerOptions = useMemo<SelectOption[]>(
     () =>
@@ -398,16 +449,34 @@ export function CashBillModule() {
 
   const effectiveInWords = customInWords ?? amounts.autoInWords;
 
-  const resetForm = (nextSeq: number) => {
+  const initiateThermalPrint = async (bill: CashBillRecord) => {
+    if (connectedPrinter) {
+      const payload = await buildCashBillEscPosPayload(bill, businessInfo);
+      const printed = await printEscPos(payload);
+      if (printed) {
+        toast.success(
+          `Printed Cash Bill #${bill.billNo} (Customer & Office slips) on ${connectedPrinter.name}.`
+        );
+        return;
+      }
+    }
+    openBrowserCashBillThermalPrint(bill, businessInfo);
+  };
+
+  const resetForm = (nextSeq: number, targetMonthKey?: string) => {
+    const activeDate = todayIso || getTodayIso();
+    const resolvedMonthKey = targetMonthKey || getMonthYearKey(activeDate);
     setEditingBillId(null);
+    setBillMonthKey(resolvedMonthKey);
     setBillSequence(nextSeq);
-    setBillNo(formatBillNo(nextSeq));
-    setBillDate(todayIso || getTodayIso());
+    setBillNo(formatBillNo(resolvedMonthKey, nextSeq));
+    setBillDate(activeDate);
     setCustomerId("");
     setCustomerName("");
     setCell("");
     setSeal("");
-    setPaymentType("Cash");
+    setPaymentType("");
+    setDelivered(false);
     setNoOfItems("");
     setTotalWeight("");
     setCardOrPaper("");
@@ -427,13 +496,15 @@ export function CashBillModule() {
 
   const handleStartEdit = (row: CashBillRecord) => {
     setEditingBillId(row.id);
+    setBillMonthKey(row.billMonthKey || getMonthYearKey(row.billDate));
     setBillNo(row.billNo);
     setBillDate(row.billDate);
     setCustomerId(row.customerId);
     setCustomerName(row.customerName);
     setCell(row.cell);
     setSeal(row.seal);
-    setPaymentType(row.paymentType);
+    setPaymentType(row.paymentType === "Credit" ? "Credit" : "Cash");
+    setDelivered(Boolean(row.delivered) || row.paymentType === "Delivery");
     setNoOfItems(row.noOfItems ? String(row.noOfItems) : "");
     setTotalWeight(row.totalWeight ? String(row.totalWeight) : "");
     setCardOrPaper(row.cardOrPaper);
@@ -455,7 +526,7 @@ export function CashBillModule() {
   };
 
   const handleCancelEdit = () => {
-    resetForm(billSequence);
+    resetForm(billSequence, billMonthKey);
     toast.info("Edit cancelled.");
     firstFieldRef.current?.focus();
   };
@@ -475,21 +546,30 @@ export function CashBillModule() {
       toast.error("Please select a Customer Name.");
       return;
     }
+    if (paymentType !== "Cash" && paymentType !== "Credit") {
+      toast.error("Please select Payment Type (Cash or Credit).");
+      return;
+    }
 
+    const activeMonthKey = getMonthYearKey(billDate);
     const activeSeq = editingBillId
       ? todayBills.find((b) => b.id === editingBillId)?.billSequence ??
         billSequence
       : billSequence;
 
     const payloadBase = {
+      billMonthKey: activeMonthKey,
       billSequence: activeSeq,
-      billNo: billNo.trim(),
+      billNo: editingBillId
+        ? billNo.trim()
+        : formatBillNo(activeMonthKey, activeSeq),
       billDate,
       customerId,
       customerName: customerName.trim(),
       cell: cell.trim(),
       seal: seal.trim(),
       paymentType,
+      delivered,
       noOfItems: Number(noOfItems || 0),
       totalWeight: Number(totalWeight || 0),
       cardOrPaper: cardOrPaper.trim(),
@@ -537,15 +617,13 @@ export function CashBillModule() {
             : prev.filter((b) => b.id !== editingBillId)
         );
 
-        resetForm(billSequence);
+        resetForm(billSequence, getMonthYearKey(currentToday));
         toast.success(`Cash Bill ${updatedRecord.billNo} updated.`);
 
         if (shouldPrint) {
-          setPrintBill(updatedRecord);
-          setTimeout(() => window.print(), 120);
-        } else {
-          pendingFocusFirstRef.current = true;
+          void initiateThermalPrint(updatedRecord);
         }
+        pendingFocusFirstRef.current = true;
       } else {
         const now = Timestamp.now();
         const docRef = await serverAddDoc(
@@ -567,16 +645,35 @@ export function CashBillModule() {
           setTodayBills((prev) => [newRecord, ...prev]);
         }
 
-        const nextSeq = billSequence + 1;
-        resetForm(nextSeq);
-        toast.success(`Cash Bill ${newRecord.billNo} saved.`);
-
-        if (shouldPrint) {
-          setPrintBill(newRecord);
-          setTimeout(() => window.print(), 120);
+        const todayMonthKey = getMonthYearKey(currentToday);
+        if (activeMonthKey === todayMonthKey) {
+          resetForm(billSequence + 1, todayMonthKey);
         } else {
-          pendingFocusFirstRef.current = true;
+          // Reset back to today's month counter if saving a backdated month bill
+          const todayMonthSnap = await serverGetDocs(
+            query(
+              collection(db, "cashBills"),
+              where("billMonthKey", "==", todayMonthKey)
+            ),
+            "cashBills:todayMonthSeq"
+          );
+          let maxTodaySeq = 0;
+          for (const snapDoc of todayMonthSnap.docs) {
+            const seqRaw = snapDoc.data().billSequence;
+            if (typeof seqRaw === "number" && Number.isFinite(seqRaw) && seqRaw > maxTodaySeq) {
+              maxTodaySeq = seqRaw;
+            }
+          }
+          resetForm(maxTodaySeq + 1, todayMonthKey);
         }
+
+        toast.success(
+          connectedPrinter
+            ? `Cash Bill ${newRecord.billNo} saved. Printing Customer & Office slips...`
+            : `Cash Bill ${newRecord.billNo} saved. Opening thermal print (Customer & Office slips)...`
+        );
+        void initiateThermalPrint(newRecord);
+        pendingFocusFirstRef.current = true;
       }
     } catch (err) {
       toast.error(
@@ -672,9 +769,25 @@ export function CashBillModule() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={openPrinterModal}
+              className={`hidden cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors sm:inline-flex ${
+                connectedPrinter
+                  ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                  : "border-[#e4e4e7] bg-[#fafafa] text-[#52525b] hover:bg-white hover:text-[#171717]"
+              }`}
+            >
+              <PrintIcon className="h-3.5 w-3.5" />
+              <span>
+                {connectedPrinter
+                  ? `Thermal: ${connectedPrinter.name}`
+                  : "Printer Not Connected"}
+              </span>
+            </button>
             <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
               Bill No:{" "}
-              <span className="font-medium text-[#171717]">{billNo}</span>
+              <span className="font-medium text-[#171717]">{billNo || "..."}</span>
             </span>
             <span className="hidden items-center gap-1.5 rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11.5px] font-medium text-[#047857] sm:inline-flex">
               Today: {todayBills.length}{" "}
@@ -721,17 +834,17 @@ export function CashBillModule() {
                       htmlFor="cb-bill-no"
                       className="text-[11.5px] font-medium text-[#52525b]"
                     >
-                      Bill No.
+                      Bill No. (Auto · MMYYYY)
                     </label>
                     <input
                       ref={firstFieldRef}
                       id="cb-bill-no"
                       type="text"
                       value={billNo}
-                      onChange={(e) => setBillNo(e.target.value)}
-                      placeholder="CB-0001"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      readOnly
+                      aria-readonly="true"
+                      placeholder="MMYYYY1"
+                      className="h-8 cursor-not-allowed rounded-md border border-[#e4e4e7] bg-[#f4f4f5] px-2.5 text-[12.5px] font-medium text-[#3f3f46] focus:outline-none"
                     />
                   </div>
 
@@ -746,7 +859,7 @@ export function CashBillModule() {
                       id="cb-date"
                       ariaLabel="Cash Bill Date"
                       value={billDate}
-                      onChange={setBillDate}
+                      onChange={(d) => void handleBillDateChange(d)}
                       placeholder="Select date"
                       disabled={isSaving}
                     />
@@ -825,10 +938,13 @@ export function CashBillModule() {
 
               {/* 2. Payment Type Options */}
               <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
+                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
                   <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    2. Payment Type Options
+                    2. Payment Type <span className="text-[#dc2626]">*</span>
                   </h2>
+                  <span className="text-[10.5px] font-normal text-[#6b7280]">
+                    Required
+                  </span>
                 </div>
 
                 <div className="space-y-2 p-4">
@@ -836,7 +952,6 @@ export function CashBillModule() {
                     [
                       { value: "Cash", desc: "Cash transaction" },
                       { value: "Credit", desc: "Credit transaction" },
-                      { value: "Delivery", desc: "Delivery transaction" },
                     ] as const
                   ).map((opt) => (
                     <label
@@ -864,6 +979,30 @@ export function CashBillModule() {
                       </span>
                     </label>
                   ))}
+
+                  <div className="border-t border-[#f0f1f3] pt-2">
+                    <label
+                      className={`flex cursor-pointer items-center justify-between rounded-md border px-3 py-2 text-[12px] transition-colors ${
+                        delivered
+                          ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                          : "border-[#e4e4e7] bg-[#fafafa] text-[#27272a] hover:bg-white"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={delivered}
+                          onChange={(e) => setDelivered(e.target.checked)}
+                          disabled={isSaving}
+                          className="h-3.5 w-3.5 rounded accent-[#18a957]"
+                        />
+                        <span>Delivery</span>
+                      </span>
+                      <span className="text-[11px] font-normal text-[#6b7280]">
+                        {delivered ? "Delivered" : "Not Delivered"}
+                      </span>
+                    </label>
+                  </div>
                 </div>
               </section>
             </div>
@@ -1456,9 +1595,20 @@ export function CashBillModule() {
                           )}
                         </td>
                         <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
-                          <span className="inline-flex rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[#3f3f46]">
-                            {row.paymentType}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="inline-flex rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[#3f3f46]">
+                              {row.paymentType}
+                            </span>
+                            <span
+                              className={`inline-flex rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${
+                                row.delivered
+                                  ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                                  : "border-[#e4e4e7] bg-white text-[#71717a]"
+                              }`}
+                            >
+                              {row.delivered ? "Delivered" : "Not Delivered"}
+                            </span>
+                          </div>
                         </td>
                         <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] text-[#3f3f46]">
                           <div>{row.noOfItems} pcs</div>
@@ -1480,8 +1630,8 @@ export function CashBillModule() {
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setPrintBill(row)}
-                              title={`Print ${row.billNo}`}
+                              onClick={() => void initiateThermalPrint(row)}
+                              title={`Print ${row.billNo} (Customer & Office slips)`}
                               aria-label={`Print ${row.billNo}`}
                               className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857] transition-colors hover:bg-[#d1fae5]"
                             >
@@ -1517,15 +1667,6 @@ export function CashBillModule() {
           setCustomerId(newParty.id);
           setCustomerName(newParty.name);
           setCell(newParty.mobileNo || newParty.mobileNo2);
-        }}
-      />
-
-      <CashBillPrintModal
-        bill={printBill}
-        businessInfo={businessInfo}
-        onClose={() => {
-          setPrintBill(null);
-          requestAnimationFrame(() => firstFieldRef.current?.focus());
         }}
       />
 

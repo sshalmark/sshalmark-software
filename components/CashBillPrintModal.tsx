@@ -5,6 +5,7 @@ import type { BusinessInfoSettings } from "@/lib/settings";
 
 export interface CashBillRecord {
   id: string;
+  billMonthKey?: string;
   billSequence: number;
   billNo: string;
   billDate: string;
@@ -13,6 +14,7 @@ export interface CashBillRecord {
   cell: string;
   seal: string;
   paymentType: "Cash" | "Credit" | "Delivery";
+  delivered?: boolean;
   noOfItems: number;
   totalWeight: number;
   cardOrPaper: string;

@@ -792,3 +792,509 @@ ${slipsHtml}
 
   setTimeout(triggerPrint, 250);
 }
+
+export interface PrintableCashBill {
+  billNo: string;
+  billDate: string;
+  customerName: string;
+  cell: string;
+  seal: string;
+  paymentType: "Cash" | "Credit" | "Delivery";
+  delivered?: boolean;
+  noOfItems: number;
+  totalWeight: number;
+  cardOrPaper: string;
+  noOfLogos: number;
+  boxNo: string;
+  grossAmount: number;
+  discount: number;
+  finalAmount: number;
+  narration: string;
+  inWords: string;
+  createdAtMs?: number;
+}
+
+export async function buildCashBillEscPosPayload(
+  bill: PrintableCashBill,
+  businessInfo: BusinessInfoSettings
+): Promise<Uint8Array> {
+  const LINE_WIDTH = 42;
+  const singleRule = `${"-".repeat(LINE_WIDTH)}\n`;
+  const doubleRule = `${"=".repeat(LINE_WIDTH)}\n`;
+
+  const title = (businessInfo.companyName || "SSAHC TEST CERTIFICATE")
+    .trim()
+    .toUpperCase();
+  const phone = businessInfo.phone?.trim();
+  const formattedDate = formatTokenDateDisplay(bill.billDate);
+  const formattedTime = formatTokenTimeDisplay(bill.createdAtMs);
+  const logoBytes = await imageUrlToEscPosRaster(businessInfo.logoUrl);
+
+  const cardsVal = bill.cardOrPaper?.trim() || "0";
+  const weightStr = Number(bill.totalWeight || 0).toFixed(3);
+  const pcsStr = String(bill.noOfItems ?? 0);
+  const logosStr = String(bill.noOfLogos ?? 0);
+  const boxStr = bill.boxNo?.trim() || "-";
+  const sealStr = bill.seal?.trim() || "-";
+  const paymentLabel = bill.delivered
+    ? `${bill.paymentType} (Delivered)`
+    : bill.paymentType;
+
+  const bytes: number[] = [];
+  const pushText = (txt: string) => bytes.push(...encodeAscii(txt));
+  const pushCmd = (...cmd: number[]) => bytes.push(...cmd);
+
+  const appendSharedHeaderAndBody = () => {
+    pushCmd(0x1b, 0x40); // Initialize printer
+
+    if (logoBytes.length > 0) {
+      bytes.push(...logoBytes);
+    }
+
+    pushCmd(0x1b, 0x61, 0x01); // Center
+    pushCmd(0x1b, 0x45, 0x01); // Bold ON
+    pushText(`${title}\n`);
+    pushCmd(0x1b, 0x45, 0x00);
+    if (phone) {
+      pushText(`Phone: ${phone}\n`);
+    }
+    pushCmd(0x1b, 0x2d, 0x01); // Underline ON
+    pushCmd(0x1b, 0x45, 0x01);
+    pushText("FOR TESTING\n");
+    pushCmd(0x1b, 0x45, 0x00);
+    pushCmd(0x1b, 0x2d, 0x00);
+
+    pushCmd(0x1b, 0x61, 0x00); // Left align
+    pushText(singleRule);
+
+    pushCmd(0x1b, 0x61, 0x02); // Right align
+    pushText(`DATE: ${formattedDate}\n`);
+
+    pushCmd(0x1b, 0x61, 0x00);
+    pushCmd(0x1b, 0x45, 0x01);
+    pushText(padTwoCols(`Bill No : ${bill.billNo}`, formattedTime, LINE_WIDTH) + "\n");
+    pushCmd(0x1b, 0x45, 0x00);
+
+    pushText(doubleRule);
+
+    pushCmd(0x1b, 0x45, 0x01);
+    pushText(`Customer : ${bill.customerName.toUpperCase()}\n`);
+    pushCmd(0x1b, 0x45, 0x00);
+    pushText(padTwoCols("Phone :", bill.cell || "-", LINE_WIDTH) + "\n");
+
+    pushText(singleRule);
+
+    pushText(
+      padTwoCols(`Tot. Weight : ${weightStr}`, `Tot.Pcs : ${pcsStr}`, LINE_WIDTH) +
+        "\n"
+    );
+    pushText(
+      padTwoCols(`No of Cards : ${cardsVal}`, `Logo : ${logosStr}`, LINE_WIDTH) +
+        "\n"
+    );
+    pushText(
+      padTwoCols(`Box No : ${boxStr}`, `Seal :- ${sealStr}`, LINE_WIDTH) + "\n"
+    );
+
+    pushText(doubleRule);
+  };
+
+  // 1. TOP COPY — CUSTOMER SLIP
+  appendSharedHeaderAndBody();
+  pushCmd(0x1b, 0x45, 0x01);
+  pushText(`${paymentLabel}\n`);
+  pushCmd(0x1b, 0x45, 0x00);
+  pushCmd(0x1b, 0x64, 0x04); // Feed 4 lines
+  pushCmd(0x1d, 0x56, 0x42, 0x00); // Partial cut between Customer and Office slips
+
+  // 2. BOTTOM COPY — OFFICE SLIP
+  appendSharedHeaderAndBody();
+  pushText(
+    padTwoCols(
+      paymentLabel,
+      `Gross Amount: ${Number(bill.grossAmount || 0).toFixed(2)}`,
+      LINE_WIDTH
+    ) + "\n"
+  );
+  pushText(
+    padTwoCols(
+      "",
+      `Discount    : ${Number(bill.discount || 0).toFixed(2)}`,
+      LINE_WIDTH
+    ) + "\n"
+  );
+  pushText(padTwoCols("", "------------------------", LINE_WIDTH) + "\n");
+  pushCmd(0x1b, 0x45, 0x01);
+  pushText(
+    padTwoCols(
+      "",
+      `Net Amount  : ${Number(bill.finalAmount || 0).toFixed(2)}`,
+      LINE_WIDTH
+    ) + "\n"
+  );
+  pushCmd(0x1b, 0x45, 0x00);
+
+  pushText(singleRule);
+  if (bill.inWords) {
+    pushText(`In Words: ${bill.inWords}\n`);
+  }
+  pushText(`Note :- ${bill.narration || "-"}\n`);
+  pushText("\n");
+  pushCmd(0x1b, 0x45, 0x01);
+  pushText("R&D               XRF               Laser\n");
+  pushCmd(0x1b, 0x45, 0x00);
+  pushCmd(0x1b, 0x64, 0x04); // Feed 4 lines
+  pushCmd(0x1d, 0x56, 0x42, 0x00); // Partial cut
+
+  return new Uint8Array(bytes);
+}
+
+export function openBrowserCashBillThermalPrint(
+  bill: PrintableCashBill,
+  businessInfo: BusinessInfoSettings
+): void {
+  if (typeof document === "undefined") return;
+
+  const title = escapeHtml(
+    (businessInfo.companyName || "SSAHC TEST CERTIFICATE").trim().toUpperCase()
+  );
+  const phone = escapeHtml(businessInfo.phone?.trim() || "");
+  const formattedDate = escapeHtml(formatTokenDateDisplay(bill.billDate));
+  const formattedTime = escapeHtml(formatTokenTimeDisplay(bill.createdAtMs));
+  const billNo = escapeHtml(bill.billNo);
+  const customerName = escapeHtml(bill.customerName.toUpperCase());
+  const customerPhone = escapeHtml(bill.cell || "—");
+  const weightStr = Number(bill.totalWeight || 0).toFixed(3);
+  const pcsStr = String(bill.noOfItems ?? 0);
+  const cardsVal = escapeHtml(bill.cardOrPaper?.trim() || "0");
+  const logosStr = String(bill.noOfLogos ?? 0);
+  const boxStr = escapeHtml(bill.boxNo?.trim() || "—");
+  const sealStr = escapeHtml(bill.seal?.trim() || "—");
+  const paymentType = escapeHtml(bill.paymentType);
+  const deliveredTag = bill.delivered
+    ? `<span class="delivered-pill">Delivered</span>`
+    : "";
+  const grossStr = Number(bill.grossAmount || 0).toFixed(2);
+  const discStr = Number(bill.discount || 0).toFixed(2);
+  const netStr = Number(bill.finalAmount || 0).toFixed(2);
+  const inWords = escapeHtml(bill.inWords || "");
+  const narration = escapeHtml(bill.narration || "");
+  const logoHtml = businessInfo.logoUrl
+    ? `<img src="${escapeHtml(businessInfo.logoUrl)}" alt="Logo" class="logo" />`
+    : `<div class="logo-fallback">SS</div>`;
+
+  const sharedTop = `
+    <div class="header-row">
+      <div class="logo-wrap">${logoHtml}</div>
+      <div class="title-wrap">
+        <div class="company">${title}</div>
+        ${phone ? `<div class="phone">Phone: ${phone}</div>` : ""}
+        <div class="subtitle">FOR TESTING</div>
+      </div>
+    </div>
+
+    <div class="rule-single"></div>
+
+    <div class="date-row">DATE: ${formattedDate}</div>
+    <div class="bill-row">
+      <span class="bill-no">Bill No : &nbsp;<strong>${billNo}</strong></span>
+      <span class="time-val">${formattedTime}</span>
+    </div>
+
+    <div class="rule-double"></div>
+
+    <div class="cust-row">
+      <span class="cust-label">Customer :</span>
+      <span class="cust-name">${customerName}</span>
+    </div>
+    <div class="phone-row">
+      <span>Phone :</span>
+      <strong>${customerPhone}</strong>
+    </div>
+
+    <div class="rule-single"></div>
+
+    <div class="grid-two">
+      <span>Tot. Weight : <strong>${weightStr}</strong></span>
+      <span>Tot.Pcs : <strong>${pcsStr}</strong></span>
+    </div>
+    <div class="grid-two">
+      <span><strong>No of Cards :</strong> &nbsp;${cardsVal}</span>
+      <span>Logo : ${logosStr}</span>
+    </div>
+    <div class="grid-two">
+      <span>Box No : <strong>${boxStr}</strong></span>
+      <span>Seal :- <strong>${sealStr}</strong></span>
+    </div>
+
+    <div class="rule-double"></div>
+  `;
+
+  const customerSlip = `
+    <div class="slip">
+      ${sharedTop}
+      <div class="customer-footer">
+        <span class="pay-badge">${paymentType}</span>
+        ${deliveredTag}
+      </div>
+    </div>
+  `;
+
+  const officeSlip = `
+    <div class="slip">
+      ${sharedTop}
+      <div class="office-summary">
+        <div class="office-pay">
+          <div class="pay-badge">${paymentType}</div>
+          ${deliveredTag}
+        </div>
+        <div class="office-totals">
+          <div class="amt-row"><span>Gross Amount :</span><strong>${grossStr}</strong></div>
+          <div class="amt-row"><span>Discount :</span><span>${discStr}</span></div>
+          <div class="amt-divider"></div>
+          <div class="amt-row net"><span>Net Amount :</span><strong>${netStr}</strong></div>
+        </div>
+      </div>
+
+      <div class="rule-single" style="margin-top: 6px;"></div>
+
+      ${inWords ? `<div class="words-row">In Words: ${inWords}</div>` : ""}
+      <div class="note-row"><strong>Note :-</strong> ${narration}</div>
+
+      <div class="sign-row">
+        <span>R&amp;D</span>
+        <span>XRF</span>
+        <span>Laser</span>
+      </div>
+    </div>
+  `;
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Cash Bill ${billNo}</title>
+<style>
+  @page {
+    size: 80mm auto;
+    margin: 3mm 4mm;
+  }
+  * {
+    box-sizing: border-box;
+    font-family: Arial, Helvetica, sans-serif;
+    color: #111;
+  }
+  body {
+    margin: 0;
+    padding: 0;
+    width: 72mm;
+    background: #fff;
+  }
+  .slip {
+    padding: 4px 2px 6px;
+  }
+  .cut-gap {
+    margin: 12px 0;
+    border-top: 1px dashed #999;
+    page-break-before: always;
+  }
+  .header-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .logo-wrap {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .logo {
+    max-width: 44px;
+    max-height: 44px;
+    object-fit: contain;
+  }
+  .logo-fallback {
+    width: 38px;
+    height: 38px;
+    border: 1.5px solid #222;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .title-wrap {
+    flex: 1;
+    text-align: center;
+  }
+  .company {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .phone {
+    font-size: 11px;
+    margin-top: 1px;
+  }
+  .subtitle {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-decoration: underline;
+    margin-top: 2px;
+  }
+  .rule-single {
+    border-top: 1px solid #333;
+    margin: 4px 0;
+  }
+  .rule-double {
+    border-top: 3px double #222;
+    margin: 4px 0;
+  }
+  .date-row {
+    text-align: right;
+    font-size: 11px;
+    margin-bottom: 2px;
+  }
+  .bill-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 13px;
+    margin: 2px 0 4px;
+  }
+  .bill-no strong {
+    font-size: 15px;
+  }
+  .time-val {
+    font-size: 11px;
+  }
+  .cust-row {
+    display: flex;
+    gap: 6px;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .cust-name {
+    font-weight: 700;
+  }
+  .phone-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    margin-top: 1px;
+  }
+  .grid-two {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+  .customer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 2px 4px;
+  }
+  .pay-badge {
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .delivered-pill {
+    border: 1px solid #222;
+    padding: 1px 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+  .office-summary {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 4px;
+  }
+  .office-pay {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .office-totals {
+    flex: 1;
+    font-size: 11.5px;
+  }
+  .amt-row {
+    display: flex;
+    justify-content: space-between;
+    line-height: 1.45;
+  }
+  .amt-divider {
+    border-top: 1px solid #444;
+    margin: 2px 0;
+  }
+  .amt-row.net {
+    font-size: 13px;
+  }
+  .words-row {
+    font-size: 10.5px;
+    line-height: 1.35;
+    margin-top: 4px;
+  }
+  .note-row {
+    font-size: 11.5px;
+    margin-top: 4px;
+  }
+  .sign-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    margin-top: 16px;
+    padding: 0 4px;
+  }
+</style>
+</head>
+<body>
+${customerSlip}
+<div class="cut-gap"></div>
+${officeSlip}
+</body>
+</html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+
+  const docRef = iframe.contentWindow?.document;
+  if (!docRef || !iframe.contentWindow) {
+    iframe.remove();
+    return;
+  }
+
+  docRef.open();
+  docRef.write(html);
+  docRef.close();
+
+  const triggerPrint = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      setTimeout(() => {
+        iframe.remove();
+      }, 1500);
+    }
+  };
+
+  setTimeout(triggerPrint, 250);
+}

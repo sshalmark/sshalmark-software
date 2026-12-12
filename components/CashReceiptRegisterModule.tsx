@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   collection,
+  doc,
   orderBy,
   query,
   Timestamp,
@@ -12,18 +13,29 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { serverGetDocs } from "@/lib/firestoreServer";
+import { serverGetDocs, serverUpdateDoc } from "@/lib/firestoreServer";
 import { PrintIcon, SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
 
-interface CashReceiptRow {
+type DeliveryFilter = "All" | "Delivered" | "Not Delivered";
+type PaymentFilter = "All" | "Cash" | "Credit";
+
+interface CashReceiptBillRow {
   id: string;
-  entryNo: string;
-  entryDate: string;
-  luggageName: string;
+  billNo: string;
+  billDate: string;
+  customerName: string;
+  cell: string;
+  seal: string;
+  paymentType: "Cash" | "Credit" | "Delivery";
+  delivered: boolean;
+  noOfItems: number;
+  totalWeight: number;
+  finalAmount: number;
   paidCash: number;
+  upiAmount: number;
   createdAtMs: number;
 }
 
@@ -64,60 +76,71 @@ function extractCreatedAtMs(raw: unknown): number {
   return 0;
 }
 
-function mapDocToCashReceiptRow(
+function mapDocToCashReceiptBillRow(
   docSnap: QueryDocumentSnapshot<DocumentData>
-): CashReceiptRow {
+): CashReceiptBillRow {
   const d = docSnap.data();
-  const luggageName = String(
-    d.luggageName ?? d.customerName ?? d.ledgerName ?? d.partyName ?? ""
-  ).trim();
-  const entryDate = String(d.entryDate ?? d.receiptDate ?? "").trim();
-  const entryNo = String(d.entryNo ?? d.receiptNo ?? "").trim();
-  const paidCash = roundTwo(Number(d.paidCash ?? d.amount ?? 0));
+  const paymentRaw = d.paymentType;
+  const paymentType: "Cash" | "Credit" | "Delivery" =
+    paymentRaw === "Credit" || paymentRaw === "Delivery" ? paymentRaw : "Cash";
+  const delivered =
+    typeof d.delivered === "boolean"
+      ? d.delivered
+      : paymentRaw === "Delivery";
 
   return {
     id: docSnap.id,
-    entryNo,
-    entryDate,
-    luggageName,
-    paidCash,
+    billNo: String(d.billNo ?? "").trim(),
+    billDate: String(d.billDate ?? "").trim(),
+    customerName: String(
+      d.customerName ?? d.luggageName ?? d.ledgerName ?? d.partyName ?? ""
+    ).trim(),
+    cell: String(d.cell ?? "").trim(),
+    seal: String(d.seal ?? "").trim(),
+    paymentType,
+    delivered,
+    noOfItems: Math.round(Number(d.noOfItems ?? 0)),
+    totalWeight: roundTwo(Number(d.totalWeight ?? 0)),
+    finalAmount: roundTwo(Number(d.finalAmount ?? 0)),
+    paidCash: roundTwo(Number(d.cashAmount ?? d.paidCash ?? 0)),
+    upiAmount: roundTwo(Number(d.upiAmount ?? 0)),
     createdAtMs: extractCreatedAtMs(d.createdAt),
   };
 }
 
-async function fetchCashReceiptsInRange(
+async function fetchCashBillsInRange(
   fromDate: string,
   toDate: string
-): Promise<CashReceiptRow[]> {
-  const colRef = collection(db, "cashReceipts");
+): Promise<CashReceiptBillRow[]> {
+  const colRef = collection(db, "cashBills");
   const q =
     fromDate && toDate
       ? query(
           colRef,
-          where("entryDate", ">=", fromDate),
-          where("entryDate", "<=", toDate),
-          orderBy("entryDate", "desc")
+          where("billDate", ">=", fromDate),
+          where("billDate", "<=", toDate),
+          orderBy("billDate", "desc")
         )
       : fromDate
         ? query(
             colRef,
-            where("entryDate", ">=", fromDate),
-            orderBy("entryDate", "desc")
+            where("billDate", ">=", fromDate),
+            orderBy("billDate", "desc")
           )
         : toDate
           ? query(
               colRef,
-              where("entryDate", "<=", toDate),
-              orderBy("entryDate", "desc")
+              where("billDate", "<=", toDate),
+              orderBy("billDate", "desc")
             )
-          : query(colRef, orderBy("entryDate", "desc"));
+          : query(colRef, orderBy("billDate", "desc"));
 
-  const snap = await serverGetDocs(q, "cashReceipts:register");
+  const snap = await serverGetDocs(q, "cashBills:cashReceiptReg");
   return snap.docs
-    .map(mapDocToCashReceiptRow)
+    .map(mapDocToCashReceiptBillRow)
     .sort((a, b) => {
-      if (a.entryDate !== b.entryDate) {
-        return b.entryDate.localeCompare(a.entryDate);
+      if (a.billDate !== b.billDate) {
+        return b.billDate.localeCompare(a.billDate);
       }
       return b.createdAtMs - a.createdAtMs;
     });
@@ -129,15 +152,18 @@ export function CashReceiptRegisterModule() {
   // Filter selections
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [luggageName, setLuggageName] = useState("");
+  const [customerFilter, setCustomerFilter] = useState("");
+  const [deliveryFilter, setDeliveryFilter] = useState<DeliveryFilter>("All");
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>("All");
 
   // Reference & data
   const [customerNames, setCustomerNames] = useState<string[]>([]);
-  const [rawRows, setRawRows] = useState<CashReceiptRow[]>([]);
+  const [rawRows, setRawRows] = useState<CashReceiptBillRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isFetchingRange, setIsFetchingRange] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
-  // Initial load: customers + today's cash receipts
+  // Initial load: customers + today's cash bills
   useEffect(() => {
     const today = getTodayIso();
     let active = true;
@@ -147,9 +173,9 @@ export function CashReceiptRegisterModule() {
         query(collection(db, "customers"), orderBy("name", "asc")),
         "customers:cashReceiptReg"
       ),
-      fetchCashReceiptsInRange(today, today),
+      fetchCashBillsInRange(today, today),
     ])
-      .then(([custSnap, receiptRows]) => {
+      .then(([custSnap, billRows]) => {
         if (!active) return;
         setFromDate(today);
         setToDate(today);
@@ -157,7 +183,7 @@ export function CashReceiptRegisterModule() {
           .map((d) => String(d.data().name ?? "").trim())
           .filter(Boolean);
         setCustomerNames(names);
-        setRawRows(receiptRows);
+        setRawRows(billRows);
         setIsLoading(false);
       })
       .catch((err: unknown) => {
@@ -185,13 +211,13 @@ export function CashReceiptRegisterModule() {
 
     setIsFetchingRange(true);
     try {
-      const rows = await fetchCashReceiptsInRange(nextFrom, nextTo);
+      const rows = await fetchCashBillsInRange(nextFrom, nextTo);
       setRawRows(rows);
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
-          : "Failed to fetch cash receipts for selected dates."
+          : "Failed to fetch cash bills for selected dates."
       );
     } finally {
       setIsFetchingRange(false);
@@ -224,15 +250,47 @@ export function CashReceiptRegisterModule() {
     const today = getTodayIso();
     setFromDate(today);
     setToDate(today);
-    setLuggageName("");
+    setCustomerFilter("");
+    setDeliveryFilter("All");
+    setPaymentFilter("All");
     void loadRange(today, today);
     toast.info("Filters reset to today.");
+  };
+
+  const handleToggleDelivered = async (row: CashReceiptBillRow) => {
+    const nextDelivered = !row.delivered;
+    setTogglingId(row.id);
+    try {
+      await serverUpdateDoc(
+        doc(db, "cashBills", row.id),
+        { delivered: nextDelivered },
+        "cashBills:toggleDelivered"
+      );
+      setRawRows((prev) =>
+        prev.map((r) =>
+          r.id === row.id ? { ...r, delivered: nextDelivered } : r
+        )
+      );
+      toast.success(
+        `Bill #${row.billNo} marked as ${
+          nextDelivered ? "Delivered" : "Not Delivered"
+        }.`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to update delivery status."
+      );
+    } finally {
+      setTogglingId(null);
+    }
   };
 
   const luggageOptions = useMemo<SelectOption[]>(() => {
     const uniqueMap = new Map<string, string>();
     for (const row of rawRows) {
-      const name = row.luggageName.trim();
+      const name = row.customerName.trim();
       if (name && !uniqueMap.has(name.toLowerCase())) {
         uniqueMap.set(name.toLowerCase(), name);
       }
@@ -253,19 +311,48 @@ export function CashReceiptRegisterModule() {
   }, [customerNames, rawRows]);
 
   const displayedRows = useMemo(() => {
-    if (!luggageName.trim()) return rawRows;
-    const target = luggageName.trim().toLowerCase();
-    return rawRows.filter(
-      (row) => row.luggageName.trim().toLowerCase() === target
-    );
-  }, [luggageName, rawRows]);
+    const targetName = customerFilter.trim().toLowerCase();
+    return rawRows.filter((row) => {
+      if (targetName && row.customerName.trim().toLowerCase() !== targetName) {
+        return false;
+      }
+      if (deliveryFilter === "Delivered" && !row.delivered) return false;
+      if (deliveryFilter === "Not Delivered" && row.delivered) return false;
+      if (paymentFilter !== "All" && row.paymentType !== paymentFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [customerFilter, deliveryFilter, paymentFilter, rawRows]);
 
-  const totalPaidCash = useMemo(() => {
-    let sum = 0;
+  const totals = useMemo(() => {
+    let finalAmount = 0;
+    let paidCash = 0;
+    let upiAmount = 0;
+    let deliveredCount = 0;
+    let pendingDeliveryCount = 0;
+    let cashCount = 0;
+    let creditCount = 0;
+
     for (const row of displayedRows) {
-      sum += row.paidCash;
+      finalAmount += row.finalAmount;
+      paidCash += row.paidCash;
+      upiAmount += row.upiAmount;
+      if (row.delivered) deliveredCount += 1;
+      else pendingDeliveryCount += 1;
+      if (row.paymentType === "Credit") creditCount += 1;
+      else cashCount += 1;
     }
-    return roundTwo(sum);
+
+    return {
+      finalAmount: roundTwo(finalAmount),
+      paidCash: roundTwo(paidCash),
+      upiAmount: roundTwo(upiAmount),
+      deliveredCount,
+      pendingDeliveryCount,
+      cashCount,
+      creditCount,
+    };
   }, [displayedRows]);
 
   const loadingState = isLoading || isFetchingRange;
@@ -290,8 +377,12 @@ export function CashReceiptRegisterModule() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <span className="hidden rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11px] font-medium text-[#047857] sm:inline-flex">
+            Delivered: {totals.deliveredCount} · Pending:{" "}
+            {totals.pendingDeliveryCount}
+          </span>
           <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            Records:{" "}
+            Bills:{" "}
             <span className="font-medium text-[#171717]">
               {displayedRows.length}
             </span>
@@ -305,10 +396,10 @@ export function CashReceiptRegisterModule() {
             <span>Print</span>
           </button>
           <Link
-            href="/transactions/cash-receipts"
+            href="/transactions/cash-bill"
             className="inline-flex h-7 items-center rounded-md bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a]"
           >
-            + New Cash Receipt
+            + New Cash Bill
           </Link>
         </div>
       </div>
@@ -319,18 +410,19 @@ export function CashReceiptRegisterModule() {
         <div className="hidden border-b border-[#171717] pb-2 print:block">
           <div className="flex items-center justify-between">
             <h1 className="text-[16px] font-medium text-[#171717]">
-              SS Halmark — Cash Receipt Register
+              SS Halmark — Cash Receipt &amp; Delivery Register
             </h1>
             <span className="text-[11.5px] text-[#52525b]">
               {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
             </span>
           </div>
           <div className="mt-1 text-[11px] text-[#52525b]">
-            Luggage Name: {luggageName || "All"}
+            Customer: {customerFilter || "All"} · Type: {paymentFilter} ·
+            Delivery: {deliveryFilter}
           </div>
         </div>
 
-        {/* Date Filters & Luggage Selection */}
+        {/* Filters */}
         <section className="rounded-lg border border-[#e6e8eb] bg-white p-4 print:hidden">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -338,21 +430,31 @@ export function CashReceiptRegisterModule() {
                 <SubMenuIcon name="clipboardList" className="h-3.5 w-3.5" />
               </span>
               <h1 className="text-[13.5px] font-medium text-[#171717]">
-                Cash Receipt Register
+                Cash Receipt &amp; Delivery Register
               </h1>
             </div>
 
-            <span className="text-[11.5px] text-[#6b7280]">
-              Total Paid Cash:{" "}
-              <span className="font-medium text-[#047857]">
-                ₹ {totalPaidCash.toFixed(2)}
+            <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#6b7280]">
+              <span>
+                Cash ({totals.cashCount}) · Credit ({totals.creditCount})
               </span>
-            </span>
+              <span>
+                Net:{" "}
+                <span className="font-medium text-[#171717]">
+                  ₹ {totals.finalAmount.toFixed(2)}
+                </span>
+              </span>
+              <span>
+                Cash:{" "}
+                <span className="font-medium text-[#9d174d]">
+                  ₹ {totals.paidCash.toFixed(2)}
+                </span>
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-12">
-            {/* 1. Top section – Date filters */}
-            <div className="flex flex-col gap-1 lg:col-span-3">
+            <div className="flex flex-col gap-1 lg:col-span-2">
               <label
                 htmlFor="crr-from-date"
                 className="text-[11.5px] font-medium text-[#52525b]"
@@ -368,7 +470,7 @@ export function CashReceiptRegisterModule() {
               />
             </div>
 
-            <div className="flex flex-col gap-1 lg:col-span-3">
+            <div className="flex flex-col gap-1 lg:col-span-2">
               <label
                 htmlFor="crr-to-date"
                 className="text-[11.5px] font-medium text-[#52525b]"
@@ -384,26 +486,66 @@ export function CashReceiptRegisterModule() {
               />
             </div>
 
-            {/* 2. Luggage selection */}
-            <div className="flex flex-col gap-1 lg:col-span-4">
+            <div className="flex flex-col gap-1 lg:col-span-3">
               <label
                 htmlFor="crr-luggage-name"
                 className="text-[11.5px] font-medium text-[#52525b]"
               >
-                Luggage Name
+                Customer / Luggage Name
               </label>
               <SearchableSelect
                 id="crr-luggage-name"
-                ariaLabel="Luggage Name"
-                value={luggageName}
-                onChange={setLuggageName}
+                ariaLabel="Customer / Luggage Name"
+                value={customerFilter}
+                onChange={setCustomerFilter}
                 options={luggageOptions}
-                placeholder="All Luggage"
-                searchPlaceholder="Search luggage name..."
-                emptyMessage="No matching luggage names"
+                placeholder="All Customers"
+                searchPlaceholder="Search customer name..."
+                emptyMessage="No matching customers"
                 allowClear
                 advanceOnEnterSelect={false}
               />
+            </div>
+
+            <div className="flex flex-col gap-1 lg:col-span-3">
+              <span className="text-[11.5px] font-medium text-[#52525b]">
+                Payment &amp; Delivery Filter
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex rounded-md border border-[#e4e4e7] bg-[#fafafa] p-0.5 text-[11px]">
+                  {(["All", "Cash", "Credit"] as const).map((pt) => (
+                    <button
+                      key={pt}
+                      type="button"
+                      onClick={() => setPaymentFilter(pt)}
+                      className={`cursor-pointer rounded px-2 py-1 font-medium transition-colors ${
+                        paymentFilter === pt
+                          ? "bg-white text-[#171717] shadow-xs"
+                          : "text-[#6b7280] hover:text-[#171717]"
+                      }`}
+                    >
+                      {pt}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex rounded-md border border-[#e4e4e7] bg-[#fafafa] p-0.5 text-[11px]">
+                  {(["All", "Delivered", "Not Delivered"] as const).map((df) => (
+                    <button
+                      key={df}
+                      type="button"
+                      onClick={() => setDeliveryFilter(df)}
+                      className={`cursor-pointer rounded px-2 py-1 font-medium transition-colors ${
+                        deliveryFilter === df
+                          ? "bg-white text-[#171717] shadow-xs"
+                          : "text-[#6b7280] hover:text-[#171717]"
+                      }`}
+                    >
+                      {df}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 lg:col-span-2 lg:justify-end">
@@ -426,26 +568,41 @@ export function CashReceiptRegisterModule() {
           </div>
         </section>
 
-        {/* 3. Data table */}
+        {/* Data table */}
         <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
           <div className="flex-1 overflow-x-auto">
-            <table className="w-full min-w-[680px] border-collapse text-left">
+            <table className="w-full min-w-[920px] border-collapse text-left">
               <thead>
                 <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                  <th className="w-16 px-3.5 py-2 text-[11.5px] font-medium text-[#8b8d94]">
+                  <th className="w-12 px-3.5 py-2 text-[11.5px] font-medium text-[#8b8d94]">
                     S.No
                   </th>
-                  <th className="w-36 border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Entry No
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                    Bill No
                   </th>
-                  <th className="w-36 border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
                     Date
                   </th>
                   <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Luggage Name
+                    Customer / Luggage Name
                   </th>
-                  <th className="w-44 border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-3.5 py-2 text-right text-[12px] font-medium text-[#9d174d]">
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                    Type
+                  </th>
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                    Delivery
+                  </th>
+                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
+                    Wt / Pcs
+                  </th>
+                  <th className="border-l border-[#e0e7ff] bg-[#eef2ff]/70 px-3 py-2 text-right text-[12px] font-medium text-[#3730a3]">
+                    Net Amt
+                  </th>
+                  <th className="border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-3.5 py-2 text-right text-[12px] font-medium text-[#9d174d]">
                     Paid Cash
+                  </th>
+                  <th className="border-l border-[#cffafe] bg-[#ecfeff]/80 px-3.5 py-2 text-right text-[12px] font-medium text-[#155e75]">
+                    UPI
                   </th>
                 </tr>
               </thead>
@@ -460,12 +617,12 @@ export function CashReceiptRegisterModule() {
                       <td className="px-3.5 py-2.5 text-[12px] text-[#a1a1aa]">
                         {idx + 1}
                       </td>
-                      {Array.from({ length: 4 }).map((__, colIdx) => (
+                      {Array.from({ length: 9 }).map((__, colIdx) => (
                         <td
                           key={`crr-skel-${idx}-${colIdx}`}
                           className="border-l border-[#f4f4f6] px-3 py-2.5"
                         >
-                          <div className="h-3.5 w-24 rounded bg-[#f4f4f5]" />
+                          <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
                         </td>
                       ))}
                     </tr>
@@ -473,11 +630,11 @@ export function CashReceiptRegisterModule() {
                 ) : displayedRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={10}
                       className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
                     >
-                      No cash receipt entries found for the selected date range
-                      {luggageName ? ` and "${luggageName}"` : ""}.
+                      No cash bills found for the selected date range
+                      {customerFilter ? ` and "${customerFilter}"` : ""}.
                     </td>
                   </tr>
                 ) : (
@@ -490,16 +647,63 @@ export function CashReceiptRegisterModule() {
                         {idx + 1}
                       </td>
                       <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
-                        {row.entryNo || "—"}
+                        {row.billNo || "—"}
                       </td>
                       <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        {formatDateReadable(row.entryDate)}
+                        {formatDateReadable(row.billDate)}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
-                        {row.luggageName || "—"}
+                      <td className="border-l border-[#f4f4f6] px-3 py-2.5">
+                        <div className="text-[12.5px] font-medium text-[#171717]">
+                          {row.customerName || "—"}
+                        </div>
+                        {(row.cell || row.seal) && (
+                          <div className="text-[10.5px] text-[#71717a]">
+                            {[row.cell, row.seal ? `SEAL: ${row.seal}` : ""]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        )}
                       </td>
-                      <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/45 px-3.5 py-2.5 text-right text-[12.5px] font-medium text-[#9d174d]">
-                        {row.paidCash > 0 ? row.paidCash.toFixed(2) : "0.00"}
+                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 font-medium ${
+                            row.paymentType === "Credit"
+                              ? "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                              : "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                          }`}
+                        >
+                          {row.paymentType}
+                        </span>
+                      </td>
+                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
+                        <button
+                          type="button"
+                          disabled={togglingId === row.id}
+                          onClick={() => void handleToggleDelivered(row)}
+                          title="Click to toggle Delivered / Not Delivered"
+                          className={`inline-flex cursor-pointer items-center rounded border px-2 py-0.5 font-medium transition-colors disabled:opacity-60 ${
+                            row.delivered
+                              ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857] hover:bg-[#d1fae5]"
+                              : "border-[#e4e4e7] bg-[#fafafa] text-[#52525b] hover:bg-[#f4f4f5]"
+                          }`}
+                        >
+                          {row.delivered ? "Delivered" : "Not Delivered"}
+                        </button>
+                      </td>
+                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[11.5px] tabular-nums text-[#3f3f46]">
+                        <div>{row.totalWeight.toFixed(3)} g</div>
+                        <div className="text-[10.5px] text-[#71717a]">
+                          {row.noOfItems} pcs
+                        </div>
+                      </td>
+                      <td className="border-l border-[#e0e7ff] bg-[#eef2ff]/40 px-3 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#3730a3]">
+                        ₹ {row.finalAmount.toFixed(2)}
+                      </td>
+                      <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/45 px-3.5 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#9d174d]">
+                        {row.paidCash > 0 ? `₹ ${row.paidCash.toFixed(2)}` : "0.00"}
+                      </td>
+                      <td className="border-l border-[#cffafe] bg-[#ecfeff]/45 px-3.5 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#155e75]">
+                        {row.upiAmount > 0 ? `₹ ${row.upiAmount.toFixed(2)}` : "0.00"}
                       </td>
                     </tr>
                   ))
@@ -508,7 +712,7 @@ export function CashReceiptRegisterModule() {
 
               <tfoot>
                 <tr className="border-t border-[#e6e8eb] bg-[#fafafa] font-medium">
-                  <td colSpan={3} className="px-3.5 py-2.5 print:hidden">
+                  <td colSpan={6} className="px-3.5 py-2.5 print:hidden">
                     <button
                       type="button"
                       onClick={handleResetFilters}
@@ -518,14 +722,20 @@ export function CashReceiptRegisterModule() {
                     </button>
                   </td>
                   <td
-                    colSpan={3}
+                    colSpan={6}
                     className="hidden px-3.5 py-2.5 print:table-cell"
                   />
                   <td className="px-3 py-2.5 text-right text-[12px] font-medium uppercase tracking-[0.04em] text-[#52525b]">
                     TOTAL :
                   </td>
-                  <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-3.5 py-2.5 text-right text-[12.5px] font-medium text-[#9d174d]">
-                    ₹ {totalPaidCash.toFixed(2)}
+                  <td className="border-l border-[#e0e7ff] bg-[#eef2ff]/80 px-3 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#3730a3]">
+                    ₹ {totals.finalAmount.toFixed(2)}
+                  </td>
+                  <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-3.5 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#9d174d]">
+                    ₹ {totals.paidCash.toFixed(2)}
+                  </td>
+                  <td className="border-l border-[#cffafe] bg-[#ecfeff]/80 px-3.5 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#155e75]">
+                    ₹ {totals.upiAmount.toFixed(2)}
                   </td>
                 </tr>
               </tfoot>
