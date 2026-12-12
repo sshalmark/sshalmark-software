@@ -24,9 +24,12 @@ import { amountToIndianWords } from "@/lib/numberToWords";
 import {
   DEFAULT_BANK_SETTINGS,
   DEFAULT_GST_SETTINGS,
+  DEFAULT_HALLMARK_BILL_MODULE_SETTINGS,
   DEFAULT_INFO_SETTINGS,
   fetchBusinessSettings,
+  fetchModuleSettings,
   type AllBusinessSettings,
+  type HallmarkBillModuleSettings,
 } from "@/lib/settings";
 import { SubMenuIcon } from "@/components/Icons";
 import { DeleteActionButton } from "@/components/ActionButtons";
@@ -105,10 +108,14 @@ export function HallmarkingBillModule() {
   // Reference data
   const [cities, setCities] = useState<string[]>([]);
   const [states, setStates] = useState<string[]>([]);
+  const [stateCodeMap, setStateCodeMap] = useState<Record<string, string>>({});
   const [customers, setCustomers] = useState<CustomerPartyOption[]>([]);
   const [products, setProducts] = useState<ProductOption[]>([]);
   const [settings, setSettings] =
     useState<AllBusinessSettings>(INITIAL_SETTINGS);
+  const [moduleRates, setModuleRates] = useState<HallmarkBillModuleSettings>(
+    DEFAULT_HALLMARK_BILL_MODULE_SETTINGS
+  );
 
   // 1. Customer / Party Details
   const [selectedCity, setSelectedCity] = useState("");
@@ -164,6 +171,7 @@ export function HallmarkingBillModule() {
       getDocs(query(collection(db, "customers"), orderBy("name", "asc"))),
       getDocs(query(collection(db, "products"), orderBy("productName", "asc"))),
       fetchBusinessSettings(),
+      fetchModuleSettings(),
       getCountFromServer(collection(db, "hallmarkingBills")),
       getDocs(
         query(
@@ -180,6 +188,7 @@ export function HallmarkingBillModule() {
           customersSnap,
           productsSnap,
           bizSettings,
+          modSettings,
           billsCountSnap,
           latestBillSnap,
         ]) => {
@@ -194,15 +203,20 @@ export function HallmarkingBillModule() {
               )
             )
           );
-          setStates(
-            Array.from(
-              new Set(
-                statesSnap.docs
-                  .map((d) => String(d.data().stateName ?? "").trim())
-                  .filter(Boolean)
-              )
-            )
-          );
+          const nextStates: string[] = [];
+          const nextStateCodeMap: Record<string, string> = {};
+          for (const d of statesSnap.docs) {
+            const sName = String(d.data().stateName ?? "").trim();
+            const sCode = String(d.data().stateCode ?? "").trim();
+            if (sName) {
+              nextStates.push(sName);
+              if (sCode) {
+                nextStateCodeMap[sName.toLowerCase()] = sCode;
+              }
+            }
+          }
+          setStates(Array.from(new Set(nextStates)));
+          setStateCodeMap(nextStateCodeMap);
           setCustomers(
             customersSnap.docs.map((d) => {
               const data = d.data();
@@ -232,6 +246,21 @@ export function HallmarkingBillModule() {
             })
           );
           setSettings(bizSettings);
+          setModuleRates(modSettings.hallmarkBill);
+          setItemDraft((prev) => {
+            const baseRate = modSettings.hallmarkBill.rate;
+            const totalPcs =
+              Number(prev.recPieces || 0) + Number(prev.rejectedPcs || 0);
+            return {
+              ...prev,
+              rate: baseRate.toFixed(2),
+              amount: prev.c2
+                ? roundTwo(modSettings.hallmarkBill.c2Rate).toFixed(2)
+                : totalPcs > 0
+                  ? roundTwo(totalPcs * baseRate).toFixed(2)
+                  : "",
+            };
+          });
 
           const totalBills = billsCountSnap.data().count;
           const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
@@ -345,19 +374,25 @@ export function HallmarkingBillModule() {
   };
 
   const updateItemNumberAndAmount = (
-    patch: Partial<Pick<ItemDraft, "recPieces" | "rate">>
+    patch: Partial<Pick<ItemDraft, "recPieces" | "rejectedPcs" | "c2">>
   ) => {
     setItemDraft((prev) => {
       const next = { ...prev, ...patch };
-      const pcs = Number(next.recPieces);
-      const rate = Number(next.rate);
-      if (
-        next.recPieces !== "" &&
-        next.rate !== "" &&
-        !Number.isNaN(pcs) &&
-        !Number.isNaN(rate)
+      const baseRate = moduleRates.rate;
+      next.rate = baseRate.toFixed(2);
+      const recPcs = Number(next.recPieces || 0);
+      const rejPcs = Number(next.rejectedPcs || 0);
+
+      if (next.c2) {
+        next.amount = roundTwo(moduleRates.c2Rate).toFixed(2);
+      } else if (
+        (next.recPieces !== "" || next.rejectedPcs !== "") &&
+        !Number.isNaN(recPcs) &&
+        !Number.isNaN(rejPcs)
       ) {
-        next.amount = (pcs * rate).toFixed(2);
+        next.amount = roundTwo((recPcs + rejPcs) * baseRate).toFixed(2);
+      } else {
+        next.amount = "";
       }
       return next;
     });
@@ -373,11 +408,10 @@ export function HallmarkingBillModule() {
     const recWeight = Number(itemDraft.recWeight || 0);
     const recPieces = Number(itemDraft.recPieces || 0);
     const rejectedPcs = Number(itemDraft.rejectedPcs || 0);
-    const rate = Number(itemDraft.rate || 0);
-    const computedAmount =
-      itemDraft.amount !== ""
-        ? Number(itemDraft.amount)
-        : roundTwo(recPieces * rate);
+    const rate = moduleRates.rate;
+    const computedAmount = itemDraft.c2
+      ? roundTwo(moduleRates.c2Rate)
+      : roundTwo((recPieces + rejectedPcs) * rate);
 
     if (
       Number.isNaN(recWeight) ||
@@ -405,7 +439,10 @@ export function HallmarkingBillModule() {
     };
 
     setBillItems((prev) => [...prev, newRow]);
-    setItemDraft(INITIAL_ITEM_DRAFT);
+    setItemDraft({
+      ...INITIAL_ITEM_DRAFT,
+      rate: moduleRates.rate.toFixed(2),
+    });
     setCustomInWords(null);
     toast.info(`Added "${newRow.productName}" to bill grid.`);
     requestAnimationFrame(() => productSelectRef.current?.focus());
@@ -479,7 +516,10 @@ export function HallmarkingBillModule() {
     setStationType("Local");
     setBillSequence(nextSeq);
     setBillDate(getTodayIso());
-    setItemDraft(INITIAL_ITEM_DRAFT);
+    setItemDraft({
+      ...INITIAL_ITEM_DRAFT,
+      rate: moduleRates.rate.toFixed(2),
+    });
     setBillItems([]);
     setGstEnabled(true);
     setCustomInWords(null);
@@ -503,6 +543,13 @@ export function HallmarkingBillModule() {
       return;
     }
 
+    const resolvedPartyStateCode =
+      stateCodeMap[stateName.trim().toLowerCase()] ?? "";
+    const resolvedBusinessStateCode =
+      settings.info.stateCode.trim() ||
+      stateCodeMap[settings.info.state.trim().toLowerCase()] ||
+      "";
+
     const currentBillNo = formatBillNo(billSequence);
     const printable: PrintableHallmarkingBill = {
       billNo: currentBillNo,
@@ -511,6 +558,8 @@ export function HallmarkingBillModule() {
       partyCode: partyCode.trim(),
       city: selectedCity.trim(),
       state: stateName.trim(),
+      partyStateCode: resolvedPartyStateCode,
+      businessStateCode: resolvedBusinessStateCode,
       address: address.trim(),
       bisLicensee: bisLicensee.trim(),
       mobileNo: mobileNo.trim(),
@@ -902,7 +951,7 @@ export function HallmarkingBillModule() {
             </div>
 
             {/* 3. Product / Item Details + 4. Product Details Grid */}
-            <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
+            <section className="rounded-lg border border-[#e6e8eb] bg-white">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
                 <div className="flex items-center gap-2">
                   <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
@@ -1013,10 +1062,7 @@ export function HallmarkingBillModule() {
                     allowDecimal={false}
                     value={itemDraft.rejectedPcs}
                     onValueChange={(val) =>
-                      setItemDraft((p) => ({
-                        ...p,
-                        rejectedPcs: val,
-                      }))
+                      updateItemNumberAndAmount({ rejectedPcs: val })
                     }
                     placeholder="Rejected"
                     disabled={isSaving}
@@ -1029,18 +1075,17 @@ export function HallmarkingBillModule() {
                     htmlFor="hb-rate"
                     className="text-[11px] font-medium text-[#52525b]"
                   >
-                    Rate
+                    Rate (Auto)
                   </label>
-                  <NumberInput
+                  <input
                     id="hb-rate"
-                    maxDecimals={2}
+                    type="text"
                     value={itemDraft.rate}
-                    onValueChange={(val) =>
-                      updateItemNumberAndAmount({ rate: val })
-                    }
-                    placeholder="Rate"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    readOnly
+                    disabled
+                    tabIndex={-1}
+                    placeholder="0.00"
+                    className="h-8 cursor-not-allowed rounded-md border border-[#e4e4e7] bg-[#f4f4f5] px-2 text-[12px] font-medium text-[#52525b] focus:outline-none"
                   />
                 </div>
 
@@ -1091,7 +1136,7 @@ export function HallmarkingBillModule() {
                       type="checkbox"
                       checked={itemDraft.c2}
                       onChange={(e) =>
-                        setItemDraft((p) => ({ ...p, c2: e.target.checked }))
+                        updateItemNumberAndAmount({ c2: e.target.checked })
                       }
                       disabled={isSaving}
                       className="h-3.5 w-3.5 accent-[#18a957]"

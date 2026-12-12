@@ -4,9 +4,11 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { doc, setDoc, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -57,8 +59,19 @@ export function SettingsModule() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState("");
 
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (logoPreviewUrl) {
+        URL.revokeObjectURL(logoPreviewUrl);
+      }
+    };
+  }, [logoPreviewUrl]);
 
   useEffect(() => {
     let active = true;
@@ -102,29 +115,94 @@ export function SettingsModule() {
     focusNextFormControl(target);
   };
 
+  const handleLogoFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please select a valid image file for the logo.");
+      event.target.value = "";
+      return;
+    }
+    if (logoPreviewUrl) {
+      URL.revokeObjectURL(logoPreviewUrl);
+    }
+    setLogoFile(file);
+    setLogoPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleClearLogo = () => {
+    if (logoPreviewUrl) {
+      URL.revokeObjectURL(logoPreviewUrl);
+    }
+    setLogoFile(null);
+    setLogoPreviewUrl("");
+    setInfo((p) => ({ ...p, logoUrl: "" }));
+    if (logoInputRef.current) {
+      logoInputRef.current.value = "";
+    }
+  };
+
   const handleSaveInfo = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    const payload: BusinessInfoSettings = {
-      companyName: info.companyName.trim() || "SS Halmark",
-      tagline: info.tagline.trim(),
-      address: info.address.trim(),
-      place: info.place.trim(),
-      state: info.state.trim(),
-      phone: info.phone.trim(),
-      email: info.email.trim(),
-      bisRecognitionNo: info.bisRecognitionNo.trim(),
-    };
-
     setIsSaving(true);
     try {
+      let resolvedLogoUrl = info.logoUrl.trim();
+
+      if (logoFile) {
+        const uploadData = new FormData();
+        uploadData.append("file", logoFile);
+
+        const uploadRes = await fetch("/api/imagekit-upload", {
+          method: "POST",
+          body: uploadData,
+        });
+        const uploadJson = (await uploadRes.json()) as {
+          url?: string;
+          error?: string;
+        };
+
+        if (!uploadRes.ok || !uploadJson.url) {
+          throw new Error(
+            uploadJson.error || "Failed to upload logo to ImageKit."
+          );
+        }
+
+        resolvedLogoUrl = uploadJson.url;
+      }
+
+      const payload: BusinessInfoSettings = {
+        companyName: info.companyName.trim() || "SS Halmark",
+        tagline: info.tagline.trim(),
+        address: info.address.trim(),
+        place: info.place.trim(),
+        state: info.state.trim(),
+        stateCode: info.stateCode.trim(),
+        phone: info.phone.trim(),
+        email: info.email.trim(),
+        bisRecognitionNo: info.bisRecognitionNo.trim(),
+        logoUrl: resolvedLogoUrl,
+      };
+
       await setDoc(
         doc(db, "settings", "info"),
         { ...payload, updatedAt: Timestamp.now() },
         { merge: true }
       );
       setInfo(payload);
-      toast.success("Business info saved.");
+      if (logoPreviewUrl) {
+        URL.revokeObjectURL(logoPreviewUrl);
+      }
+      setLogoFile(null);
+      setLogoPreviewUrl("");
+      if (logoInputRef.current) {
+        logoInputRef.current.value = "";
+      }
+      toast.success(
+        logoFile
+          ? "Logo uploaded to ImageKit and business info saved."
+          : "Business info saved."
+      );
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to save business info."
@@ -434,6 +512,27 @@ export function SettingsModule() {
 
                   <div className="flex flex-col gap-1">
                     <label
+                      htmlFor="info-state-code"
+                      className="text-[11.5px] font-medium text-[#52525b]"
+                    >
+                      State Code
+                    </label>
+                    <input
+                      id="info-state-code"
+                      type="text"
+                      value={info.stateCode}
+                      onChange={(e) =>
+                        setInfo((p) => ({ ...p, stateCode: e.target.value }))
+                      }
+                      placeholder="e.g. 37"
+                      maxLength={10}
+                      disabled={isSaving}
+                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
                       htmlFor="info-bis"
                       className="text-[11.5px] font-medium text-[#52525b]"
                     >
@@ -449,10 +548,72 @@ export function SettingsModule() {
                           bisRecognitionNo: e.target.value,
                         }))
                       }
-                      placeholder="e.g. BIS/AHC/..."
+                      placeholder="e.g. SRO/RAHC/R-5229452"
                       disabled={isSaving}
                       className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
                     />
+                  </div>
+
+                  {/* Business Logo (ImageKit Upload) */}
+                  <div className="flex flex-col gap-1.5 sm:col-span-2">
+                    <span className="text-[11.5px] font-medium text-[#52525b]">
+                      Business Logo (Uploaded to ImageKit on Save)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-4 rounded-md border border-[#e4e4e7] bg-[#fafafa] p-3">
+                      <div className="flex h-16 w-24 shrink-0 items-center justify-center overflow-hidden rounded border border-[#e4e4e7] bg-white p-1">
+                        {logoPreviewUrl || info.logoUrl ? (
+                          <Image
+                            src={logoPreviewUrl || info.logoUrl}
+                            alt="Business logo preview"
+                            width={88}
+                            height={56}
+                            unoptimized
+                            className="max-h-14 w-auto object-contain"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-[#9ca3af]">
+                            No logo
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label
+                            htmlFor="info-logo-file"
+                            className="inline-flex h-8 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12px] font-medium text-[#27272a] transition-colors hover:bg-[#f4f4f5]"
+                          >
+                            Choose Logo
+                          </label>
+                          <input
+                            ref={logoInputRef}
+                            id="info-logo-file"
+                            type="file"
+                            accept="image/*"
+                            onChange={handleLogoFileChange}
+                            disabled={isSaving}
+                            className="sr-only"
+                          />
+                          {(logoPreviewUrl || info.logoUrl) && (
+                            <button
+                              type="button"
+                              onClick={handleClearLogo}
+                              disabled={isSaving}
+                              className="inline-flex h-8 cursor-pointer items-center rounded-md border border-[#fecaca] bg-[#fef2f2] px-3 text-[12px] font-normal text-[#b91c1c] transition-colors hover:bg-[#fee2e2]"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        <p className="truncate text-[11px] text-[#6b7280]">
+                          {logoFile
+                            ? `Selected: ${logoFile.name} (will upload to ImageKit when you click Save Info)`
+                            : info.logoUrl
+                              ? `Saved URL: ${info.logoUrl}`
+                              : "Select PNG/JPG/WebP logo to appear at top-left of A5 Hallmarking invoices."}
+                        </p>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="flex flex-col gap-1 sm:col-span-2">

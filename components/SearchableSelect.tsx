@@ -1,13 +1,16 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "@/components/Icons";
 
@@ -64,9 +67,16 @@ export function SearchableSelect({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const internalTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({
+    position: "fixed",
+    top: -9999,
+    left: -9999,
+    zIndex: 9999,
+  });
 
   const normalizedOptions = useMemo(() => normalizeOptions(options), [options]);
 
@@ -92,21 +102,67 @@ export function SearchableSelect({
     }
   };
 
+  const updatePopoverPosition = useCallback(() => {
+    const trigger = internalTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openUpwards = spaceBelow < 250 && spaceAbove > spaceBelow;
+    const maxWidth = Math.min(340, window.innerWidth - 16);
+    const clampedLeft = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - Math.max(rect.width, 220) - 8)
+    );
+
+    if (openUpwards) {
+      setPopoverStyle({
+        position: "fixed",
+        left: clampedLeft,
+        bottom: window.innerHeight - rect.top + 4,
+        minWidth: rect.width,
+        maxWidth,
+        zIndex: 9999,
+      });
+    } else {
+      setPopoverStyle({
+        position: "fixed",
+        left: clampedLeft,
+        top: rect.bottom + 4,
+        minWidth: rect.width,
+        maxWidth,
+        zIndex: 9999,
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
 
+    updatePopoverPosition();
+
     const handlePointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
+      const target = event.target as Node;
+      const inContainer = containerRef.current?.contains(target);
+      const inPopover = popoverRef.current?.contains(target);
+      if (!inContainer && !inPopover) {
         setIsOpen(false);
       }
     };
 
+    const handleReposition = () => {
+      updatePopoverPosition();
+    };
+
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [isOpen]);
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
+    };
+  }, [isOpen, updatePopoverPosition]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -257,79 +313,84 @@ export function SearchableSelect({
         />
       </button>
 
-      {isOpen && (
-        <div
-          data-popover-panel="true"
-          role="listbox"
-          className={`absolute left-0 top-[calc(100%+4px)] z-50 min-w-full w-max max-w-[300px] overflow-hidden rounded-lg border border-[#e4e4e7] bg-white shadow-[0_12px_32px_-6px_rgba(0,0,0,0.12),0_2px_6px_-1px_rgba(0,0,0,0.05)] ${popoverClassName}`}
-        >
-          {/* Search Bar */}
-          <div className="flex items-center gap-2 border-b border-[#f0f1f3] bg-[#fafafa] px-2.5 py-1.5">
-            <SearchIcon className="h-3.5 w-3.5 shrink-0 text-[#8b8d94]" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setHighlightedIndex(0);
-              }}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={searchPlaceholder}
-              className="w-full bg-transparent text-[12px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:outline-none"
-            />
-          </div>
+      {isOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            data-popover-panel="true"
+            role="listbox"
+            style={popoverStyle}
+            className={`w-max overflow-hidden rounded-lg border border-[#e4e4e7] bg-white shadow-[0_12px_32px_-6px_rgba(0,0,0,0.14),0_2px_6px_-1px_rgba(0,0,0,0.06)] ${popoverClassName}`}
+          >
+            {/* Search Bar */}
+            <div className="flex items-center gap-2 border-b border-[#f0f1f3] bg-[#fafafa] px-2.5 py-1.5">
+              <SearchIcon className="h-3.5 w-3.5 shrink-0 text-[#8b8d94]" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setHighlightedIndex(0);
+                }}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={searchPlaceholder}
+                className="w-full bg-transparent text-[12px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:outline-none"
+              />
+            </div>
 
-          {/* Options List */}
-          <div className="max-h-52 overflow-y-auto p-1">
-            {allowClear && value && (
-              <button
-                type="button"
-                onClick={() => commitOption("", false)}
-                className="mb-0.5 flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-[11.5px] font-normal text-[#6b7280] hover:bg-[#f5f6f8] hover:text-[#171717]"
-              >
-                <span>Clear selection</span>
-              </button>
-            )}
+            {/* Options List */}
+            <div className="max-h-56 overflow-y-auto p-1">
+              {allowClear && value && (
+                <button
+                  type="button"
+                  onClick={() => commitOption("", false)}
+                  className="mb-0.5 flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-[11.5px] font-normal text-[#6b7280] hover:bg-[#f5f6f8] hover:text-[#171717]"
+                >
+                  <span>Clear selection</span>
+                </button>
+              )}
 
-            {filteredOptions.length === 0 ? (
-              <div className="px-2.5 py-4 text-center text-[12px] text-[#8b8d94]">
-                {emptyMessage}
-              </div>
-            ) : (
-              filteredOptions.map((opt, idx) => {
-                const isSelected = opt.value === value;
-                const isHighlighted = idx === highlightedIndex;
-                return (
-                  <button
-                    key={opt.value}
-                    ref={(el) => {
-                      optionRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
-                    onClick={() => commitOption(opt.value, false)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[12px] transition-colors ${
-                      isSelected
-                        ? "bg-[#ecfdf5] font-medium text-[#047857]"
-                        : isHighlighted
-                          ? "bg-[#f4f4f5] font-normal text-[#171717]"
-                          : "font-normal text-[#27272a] hover:bg-[#f5f6f8]"
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {isSelected && (
-                      <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[#18a957]" />
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
+              {filteredOptions.length === 0 ? (
+                <div className="px-2.5 py-4 text-center text-[12px] text-[#8b8d94]">
+                  {emptyMessage}
+                </div>
+              ) : (
+                filteredOptions.map((opt, idx) => {
+                  const isSelected = opt.value === value;
+                  const isHighlighted = idx === highlightedIndex;
+                  return (
+                    <button
+                      key={opt.value}
+                      ref={(el) => {
+                        optionRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => commitOption(opt.value, false)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[12px] transition-colors ${
+                        isSelected
+                          ? "bg-[#ecfdf5] font-medium text-[#047857]"
+                          : isHighlighted
+                            ? "bg-[#f4f4f5] font-normal text-[#171717]"
+                            : "font-normal text-[#27272a] hover:bg-[#f5f6f8]"
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {isSelected && (
+                        <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[#18a957]" />
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

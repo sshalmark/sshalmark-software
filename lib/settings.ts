@@ -7,9 +7,11 @@ export interface BusinessInfoSettings {
   address: string;
   place: string;
   state: string;
+  stateCode: string;
   phone: string;
   email: string;
   bisRecognitionNo: string;
+  logoUrl: string;
 }
 
 export interface GstSettings {
@@ -36,15 +38,27 @@ export interface AllBusinessSettings {
   hasSavedGst: boolean;
 }
 
+export interface HallmarkBillModuleSettings {
+  rate: number;
+  c2Rate: number;
+}
+
+export interface AllModuleSettings {
+  hallmarkBill: HallmarkBillModuleSettings;
+  hasSavedHallmarkBill: boolean;
+}
+
 export const DEFAULT_INFO_SETTINGS: BusinessInfoSettings = {
   companyName: "SS Halmark",
   tagline: "BIS Recognised Assaying & Hallmarking Centre",
   address: "",
   place: "",
   state: "",
+  stateCode: "",
   phone: "",
   email: "",
   bisRecognitionNo: "",
+  logoUrl: "",
 };
 
 export const DEFAULT_GST_SETTINGS: GstSettings = {
@@ -62,6 +76,11 @@ export const DEFAULT_BANK_SETTINGS: BankDetailsSettings = {
   bankAccount: "",
   ifscCode: "",
   upiNo: "",
+};
+
+export const DEFAULT_HALLMARK_BILL_MODULE_SETTINGS: HallmarkBillModuleSettings = {
+  rate: 0,
+  c2Rate: 0,
 };
 
 function toNum(raw: unknown, fallback: number): number {
@@ -93,12 +112,15 @@ export async function fetchBusinessSettings(): Promise<AllBusinessSettings> {
       address: typeof infoData.address === "string" ? infoData.address : "",
       place: typeof infoData.place === "string" ? infoData.place : "",
       state: typeof infoData.state === "string" ? infoData.state : "",
+      stateCode:
+        typeof infoData.stateCode === "string" ? infoData.stateCode : "",
       phone: typeof infoData.phone === "string" ? infoData.phone : "",
       email: typeof infoData.email === "string" ? infoData.email : "",
       bisRecognitionNo:
         typeof infoData.bisRecognitionNo === "string"
           ? infoData.bisRecognitionNo
           : "",
+      logoUrl: typeof infoData.logoUrl === "string" ? infoData.logoUrl : "",
     },
     gst: {
       gstNumber: typeof gstData.gstNumber === "string" ? gstData.gstNumber : "",
@@ -120,5 +142,22 @@ export async function fetchBusinessSettings(): Promise<AllBusinessSettings> {
       upiNo: typeof bankData.upiNo === "string" ? bankData.upiNo : "",
     },
     hasSavedGst: gstSnap.exists(),
+  };
+}
+
+export async function fetchModuleSettings(): Promise<AllModuleSettings> {
+  const modulesSnap = await getDoc(doc(db, "settings", "modules"));
+  const data = modulesSnap.exists() ? modulesSnap.data() : {};
+  const hbRaw =
+    data.hallmarkBill && typeof data.hallmarkBill === "object"
+      ? (data.hallmarkBill as Record<string, unknown>)
+      : {};
+
+  return {
+    hallmarkBill: {
+      rate: toNum(hbRaw.rate, DEFAULT_HALLMARK_BILL_MODULE_SETTINGS.rate),
+      c2Rate: toNum(hbRaw.c2Rate, DEFAULT_HALLMARK_BILL_MODULE_SETTINGS.c2Rate),
+    },
+    hasSavedHallmarkBill: Boolean(data.hallmarkBill),
   };
 }

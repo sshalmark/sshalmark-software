@@ -17,6 +17,14 @@ const STATE_FIELDS: MasterFieldConfig[] = [
     required: true,
     maxLength: 100,
   },
+  {
+    key: "stateCode",
+    label: "State Code",
+    placeholder: "e.g. 37",
+    typeTag: "text",
+    required: true,
+    maxLength: 10,
+  },
 ];
 
 export default function StateMasterPage() {

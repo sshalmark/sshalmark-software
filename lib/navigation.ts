@@ -300,9 +300,17 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
       {
         label: "Settings",
         href: "/utilities/settings",
-        description: "Configure business info, GST percentages, and bank details for billing.",
+        description: "Configure business info, logo, GST percentages, and bank details for billing.",
         icon: "settings",
         previewColumns: ["info", "gst", "bank_details"],
+        ready: true,
+      },
+      {
+        label: "Module Settings",
+        href: "/utilities/module-settings",
+        description: "Configure default Rate and C2 pricing values for billing modules.",
+        icon: "settings",
+        previewColumns: ["module", "rate", "c2_rate"],
         ready: true,
       },
     ],

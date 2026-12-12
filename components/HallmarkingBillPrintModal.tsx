@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { CloseIcon } from "@/components/Icons";
 import type { AllBusinessSettings } from "@/lib/settings";
 
@@ -24,6 +25,8 @@ export interface PrintableHallmarkingBill {
   partyCode: string;
   city: string;
   state: string;
+  partyStateCode?: string;
+  businessStateCode?: string;
   address: string;
   bisLicensee: string;
   mobileNo: string;
@@ -58,6 +61,7 @@ function formatMoney(n: number): string {
   return new Intl.NumberFormat("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
+    useGrouping: false,
   }).format(n);
 }
 
@@ -66,11 +70,379 @@ function formatDateReadable(isoDate: string): string {
   const parts = isoDate.split("-").map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
   const dt = new Date(parts[0], parts[1] - 1, parts[2]);
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(dt);
+  const day = String(dt.getDate()).padStart(2, "0");
+  const month = new Intl.DateTimeFormat("en-US", { month: "short" }).format(
+    dt
+  );
+  const year = dt.getFullYear();
+  return `${day}-${month}-${year}`;
+}
+
+function InvoiceA5Sheet({
+  bill,
+  settings,
+  copyLabel,
+}: {
+  bill: PrintableHallmarkingBill;
+  settings: AllBusinessSettings;
+  copyLabel: "ORIGINAL" | "DUPLICATE";
+}) {
+  const showRejectedCol = bill.printOption === "with_ref_pcs";
+  const { info, gst, bank } = settings;
+  const totalGstAmount =
+    bill.cgstAmount + bill.sgstAmount + bill.igstAmount;
+  const effectiveBusinessStateCode =
+    bill.businessStateCode?.trim() || info.stateCode?.trim() || "";
+  const effectivePartyStateCode = bill.partyStateCode?.trim() || "";
+  const addressLine = [info.address, info.place].filter(Boolean).join(", ");
+  const companyDisplayName = (
+    info.companyName || "SS ASSAYING & HALLMARKING CENTRE"
+  ).toUpperCase();
+
+  return (
+    <div className="mx-auto flex w-full max-w-[210mm] min-h-[136mm] flex-col justify-between rounded border border-[#171717] bg-white p-3.5 text-[#171717] shadow-md print:m-0 print:min-h-[136mm] print:max-w-none print:rounded-none print:border print:border-[#171717] print:p-2.5 print:shadow-none">
+      <div>
+        {/* Top Header: Top-Left Logo + GSTIN/State, Center Business Name, Top-Right Tax Invoice + Copy */}
+        <div className="grid grid-cols-12 items-start gap-2 pb-1.5">
+          {/* Top-Left Corner: Logo + GSTIN + State/Code */}
+          <div className="col-span-4 flex items-start gap-2">
+            {info.logoUrl ? (
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded border border-[#e4e4e7] bg-white p-0.5">
+                <Image
+                  src={info.logoUrl}
+                  alt={`${companyDisplayName} logo`}
+                  width={48}
+                  height={48}
+                  unoptimized
+                  className="max-h-11 w-auto object-contain"
+                />
+              </div>
+            ) : null}
+
+            <div className="min-w-0 text-[9.5px] leading-tight">
+              <div>
+                <span className="font-medium">GSTIN:</span>{" "}
+                <span>{gst.gstNumber || "—"}</span>
+              </div>
+              <div className="mt-1 flex flex-wrap gap-x-2.5">
+                <span>
+                  STATE : {(info.state || "—").toUpperCase()}
+                </span>
+                <span>CODE : {effectiveBusinessStateCode || "—"}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Top Center: Business Name, Address, BIS Reg No */}
+          <div className="col-span-5 text-center leading-tight">
+            <h2 className="text-[13.5px] font-medium tracking-[0.01em] text-[#171717]">
+              {companyDisplayName}
+            </h2>
+            {addressLine && (
+              <p className="mt-0.5 text-[9.5px] text-[#27272a]">
+                {addressLine.toUpperCase()}
+              </p>
+            )}
+            {info.bisRecognitionNo && (
+              <p className="mt-0.5 text-[10px] font-medium text-[#171717]">
+                {info.bisRecognitionNo}
+              </p>
+            )}
+          </div>
+
+          {/* Top Right: TAX INVOICE + ORIGINAL/DUPLICATE + Contact */}
+          <div className="col-span-3 flex flex-col items-end text-right leading-tight">
+            <div className="border-b border-[#171717] pb-0.5 text-[11px] font-medium uppercase tracking-[0.03em]">
+              {bill.gstEnabled ? "TAX INVOICE" : "HALLMARKING BILL"}
+            </div>
+            <div className="mt-0.5 text-[9px] font-medium uppercase tracking-[0.05em]">
+              {copyLabel}
+            </div>
+            {info.phone && (
+              <div className="mt-1 text-[9.5px]">
+                Contact : {info.phone}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Party & Invoice Metadata Box */}
+        <div className="grid grid-cols-12 border border-[#171717] text-[9.5px] leading-snug">
+          {/* Left: Retailer / Party Info */}
+          <div className="col-span-7 space-y-0.5 p-1.5">
+            <div className="flex gap-1">
+              <span className="w-24 shrink-0">Retailer Name :</span>
+              <span className="font-medium uppercase">
+                {bill.partyName || "—"}
+              </span>
+            </div>
+            <div className="flex gap-1">
+              <span className="w-24 shrink-0">Address :</span>
+              <span className="uppercase">
+                {[bill.address, bill.city].filter(Boolean).join(", ") || "—"}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0">Mobile No :</span>
+                <span>{bill.mobileNo || "—"}</span>
+              </div>
+              <div>
+                <span className="font-medium">GST NO:</span>{" "}
+                <span>{bill.gstin || "—"}</span>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0">State :</span>
+                <span className="uppercase">{bill.state || "—"}</span>
+              </div>
+              <div>
+                <span>Code: </span>
+                <span className="font-medium">
+                  {effectivePartyStateCode || "—"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Invoice Info */}
+          <div className="col-span-5 flex flex-col justify-between border-l border-[#171717]">
+            <div className="space-y-0.5 p-1.5">
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0">Invoice No :</span>
+                <span className="font-medium">{bill.billNo}</span>
+              </div>
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0">Invoice Date :</span>
+                <span>{formatDateReadable(bill.billDate)}</span>
+              </div>
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0">BIS Licensee :</span>
+                <span>{bill.bisLicensee || "—"}</span>
+              </div>
+            </div>
+
+            <div className="border-t border-[#171717] px-1.5 py-1">
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0">Bill Type :</span>
+                <span className="font-medium uppercase">
+                  CASH/CREDIT INVOICE
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Items Table */}
+        <div className="mt-1 border border-[#171717]">
+          <table className="w-full border-collapse text-left text-[9.5px]">
+            <thead>
+              <tr className="border-b border-[#171717] bg-[#e5e7eb]/70 print:bg-[#e5e7eb]">
+                <th className="w-10 border-r border-[#171717] px-1.5 py-1 text-center font-medium">
+                  SNo
+                </th>
+                <th className="border-r border-[#171717] px-1.5 py-1 font-medium">
+                  Description of Goods
+                </th>
+                <th className="w-20 border-r border-[#171717] px-1.5 py-1 font-medium">
+                  HSN Code
+                </th>
+                <th className="w-24 border-r border-[#171717] px-1.5 py-1 font-medium">
+                  Request No
+                </th>
+                <th className="w-20 border-r border-[#171717] px-1.5 py-1 text-right font-medium">
+                  Received Wt
+                </th>
+                <th className="w-20 border-r border-[#171717] px-1.5 py-1 text-right font-medium">
+                  Received Pcs
+                </th>
+                {showRejectedCol && (
+                  <th className="w-18 border-r border-[#171717] px-1.5 py-1 text-right font-medium">
+                    Rejected Pcs
+                  </th>
+                )}
+                <th className="w-16 border-r border-[#171717] px-1.5 py-1 text-right font-medium">
+                  Rate
+                </th>
+                <th className="w-22 px-1.5 py-1 text-right font-medium">
+                  Amount
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {bill.items.map((row, idx) => (
+                <tr key={row.id} className="align-top">
+                  <td className="border-r border-[#171717] px-1.5 py-1 text-center">
+                    {idx + 1}
+                  </td>
+                  <td className="border-r border-[#171717] px-1.5 py-1 font-medium uppercase">
+                    {row.productName}
+                    {row.c2 ? " (C2)" : ""}
+                  </td>
+                  <td className="border-r border-[#171717] px-1.5 py-1">
+                    {row.hsnCode || "—"}
+                  </td>
+                  <td className="border-r border-[#171717] px-1.5 py-1">
+                    {row.requestNo || "—"}
+                  </td>
+                  <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                    {row.recWeight.toFixed(3)}
+                  </td>
+                  <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                    {row.recPieces}
+                  </td>
+                  {showRejectedCol && (
+                    <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                      {row.rejectedPcs}
+                    </td>
+                  )}
+                  <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                    {formatMoney(row.rate)}
+                  </td>
+                  <td className="px-1.5 py-1 text-right font-medium">
+                    {formatMoney(row.amount)}
+                  </td>
+                </tr>
+              ))}
+              {/* Spacer rows to maintain crisp A5 invoice grid proportions */}
+              {Array.from({ length: Math.max(0, 4 - bill.items.length) }).map(
+                (_, sIdx) => (
+                  <tr key={`spacer-${copyLabel}-${sIdx}`} className="h-5">
+                    <td className="border-r border-[#171717]" />
+                    <td className="border-r border-[#171717]" />
+                    <td className="border-r border-[#171717]" />
+                    <td className="border-r border-[#171717]" />
+                    <td className="border-r border-[#171717]" />
+                    <td className="border-r border-[#171717]" />
+                    {showRejectedCol && (
+                      <td className="border-r border-[#171717]" />
+                    )}
+                    <td className="border-r border-[#171717]" />
+                    <td />
+                  </tr>
+                )
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="border-t border-[#171717] font-medium">
+                <td
+                  colSpan={4}
+                  className="border-r border-[#171717] px-2 py-1 text-center"
+                >
+                  Total :
+                </td>
+                <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                  {bill.totalRecWeight.toFixed(3)}
+                </td>
+                <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                  {bill.totalRecPieces}
+                </td>
+                {showRejectedCol && (
+                  <td className="border-r border-[#171717] px-1.5 py-1 text-right">
+                    {bill.totalRejectedPcs}
+                  </td>
+                )}
+                <td className="border-r border-[#171717] px-1.5 py-1 text-right" />
+                <td className="px-1.5 py-1 text-right">
+                  {formatMoney(bill.amountBeforeTax)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+
+      {/* Bottom Footer: Words, Bank Details, Tax Breakup Box & Authorised Signatory */}
+      <div className="mt-1 grid grid-cols-12 items-start gap-2 text-[9.5px] leading-tight">
+        {/* Left Side: In Words + Tax Line + Bank Details + Cornet Note */}
+        <div className="col-span-8 space-y-1.5">
+          <div className="border-b border-[#d4d4d8] pb-1 font-medium">
+            {bill.inWords}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="border-b border-[#171717] font-medium uppercase">
+              BANK DETAILS
+            </span>
+            {bill.gstEnabled && (
+              <span className="font-medium">
+                {bill.stationType === "Local"
+                  ? `CGST ${bill.cgstPercent}% =${formatMoney(bill.cgstAmount)}   SGST ${bill.sgstPercent}% =${formatMoney(bill.sgstAmount)}`
+                  : `IGST ${bill.igstPercent}% =${formatMoney(bill.igstAmount)}`}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-12 items-center gap-2 pt-0.5">
+            <div className="col-span-7 space-y-0.5 text-[9px]">
+              <div className="flex">
+                <span className="w-20 shrink-0">A/C NAME:</span>
+                <span className="font-medium uppercase">
+                  {bank.companyName || info.companyName || "—"}
+                </span>
+              </div>
+              <div className="flex">
+                <span className="w-20 shrink-0">BANK NAME:</span>
+                <span className="uppercase">{bank.bankName || "—"}</span>
+              </div>
+              <div className="flex">
+                <span className="w-20 shrink-0">A/C NO:</span>
+                <span>{bank.bankAccount || "—"}</span>
+              </div>
+              <div className="flex">
+                <span className="w-20 shrink-0">IFSC CODE:</span>
+                <span className="uppercase">{bank.ifscCode || "—"}</span>
+              </div>
+              <div className="flex">
+                <span className="w-20 shrink-0">BRANCH:</span>
+                <span className="uppercase">{bank.branch || "—"}</span>
+              </div>
+              <div className="flex">
+                <span className="w-20 shrink-0">CITY:</span>
+                <span className="uppercase">
+                  {bank.place || info.place || "—"}
+                </span>
+              </div>
+            </div>
+
+            <div className="col-span-5 text-center text-[9.5px] font-medium uppercase leading-snug">
+              {bill.narration ? bill.narration : "INCLUDING CORNET WEIGHT RETURN"}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Side: Tax Summary Box + Signatory */}
+        <div className="col-span-4 flex flex-col justify-between gap-3">
+          <div className="border border-[#171717] text-[9.5px]">
+            <div className="flex items-center justify-between border-b border-[#171717] px-1.5 py-1">
+              <span>Total Amount before Tax :</span>
+              <span className="font-medium">
+                {formatMoney(bill.amountBeforeTax)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between border-b border-[#171717] px-1.5 py-1">
+              <span>Gst Amount :</span>
+              <span className="font-medium">
+                {formatMoney(totalGstAmount)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-1.5 py-1 font-medium">
+              <span>Total amount After Tax :</span>
+              <span>{formatMoney(bill.netAmount)}</span>
+            </div>
+          </div>
+
+          <div className="pt-2 text-right text-[9.5px]">
+            <div className="font-medium uppercase">
+              For {companyDisplayName}
+            </div>
+            <div className="mt-6">Authorised Signatory</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function HallmarkingBillPrintModal({
@@ -80,16 +452,23 @@ export function HallmarkingBillPrintModal({
 }: HallmarkingBillPrintModalProps) {
   if (!bill) return null;
 
-  const showRejectedCol = bill.printOption === "with_ref_pcs";
-  const { info, gst, bank } = settings;
-
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-black/40 backdrop-blur-[1px] print:static print:inset-auto print:block print:bg-white print:backdrop-blur-none">
+      {/* A5 Landscape page configuration for Hallmarking Bill print */}
+      <style>{`
+        @media print {
+          @page {
+            size: A5 landscape;
+            margin: 6mm;
+          }
+        }
+      `}</style>
+
       {/* Screen-only Action Header */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#e6e8eb] bg-white px-4 print:hidden">
         <div className="flex items-center gap-3 text-[13px]">
           <span className="font-medium text-[#171717]">
-            A4 Print Preview · {bill.billNo}
+            A5 Print Preview (Original + Duplicate) · {bill.billNo}
           </span>
           <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[11px] font-medium text-[#047857]">
             {bill.printOption === "with_ref_pcs"
@@ -109,7 +488,7 @@ export function HallmarkingBillPrintModal({
             onClick={() => window.print()}
             className="inline-flex h-8 cursor-pointer items-center rounded-md bg-[#18a957] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a]"
           >
-            {bill.printPdf ? "Print / Save PDF" : "Print A4"}
+            {bill.printPdf ? "Print A5 / Save PDF" : "Print A5 (2 Copies)"}
           </button>
           <button
             type="button"
@@ -122,344 +501,12 @@ export function HallmarkingBillPrintModal({
         </div>
       </div>
 
-      {/* Scrollable A4 Sheet Wrapper */}
+      {/* Scrollable A5 Dual-Copy Preview & Print Pages */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 print:overflow-visible print:p-0">
-        <div className="mx-auto w-full max-w-[210mm] rounded-lg border border-[#d4d4d8] bg-white p-6 text-[#171717] shadow-lg print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
-          {/* Top Business Header */}
-          <div className="flex flex-col justify-between gap-3 border-b border-[#171717] pb-3 sm:flex-row print:flex-row">
-            <div>
-              <h2 className="text-[20px] font-medium tracking-[-0.01em] text-[#171717]">
-                {info.companyName || "SS Halmark"}
-              </h2>
-              {info.tagline && (
-                <p className="text-[11.5px] font-normal text-[#52525b]">
-                  {info.tagline}
-                </p>
-              )}
-              {(info.address || info.place || info.state) && (
-                <p className="mt-1 text-[11px] font-normal text-[#3f3f46]">
-                  {[info.address, info.place, info.state]
-                    .filter(Boolean)
-                    .join(", ")}
-                </p>
-              )}
-              <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[#3f3f46]">
-                {info.phone && <span>Phone: {info.phone}</span>}
-                {info.email && <span>Email: {info.email}</span>}
-                {info.bisRecognitionNo && (
-                  <span>BIS Reg: {info.bisRecognitionNo}</span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-col items-start justify-between sm:items-end print:items-end">
-              <span className="rounded border border-[#171717] px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[#171717]">
-                {bill.gstEnabled ? "Tax Invoice" : "Hallmarking Bill"}
-              </span>
-              <div className="mt-2 text-left text-[11.5px] sm:text-right print:text-right">
-                <div>
-                  <span className="text-[#52525b]">GSTIN: </span>
-                  <span className="font-medium text-[#171717]">
-                    {gst.gstNumber || "—"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[#52525b]">Bill No: </span>
-                  <span className="font-medium text-[#171717]">
-                    {bill.billNo}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[#52525b]">Date: </span>
-                  <span className="font-medium text-[#171717]">
-                    {formatDateReadable(bill.billDate)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Party & Invoice Meta Grid */}
-          <div className="mt-3 grid grid-cols-1 gap-3 border-b border-[#e4e4e7] pb-3 sm:grid-cols-3 print:grid-cols-3">
-            <div className="sm:col-span-2 print:col-span-2">
-              <div className="text-[10.5px] font-medium uppercase tracking-[0.04em] text-[#6b7280]">
-                Billed To (Customer / Party)
-              </div>
-              <div className="mt-0.5 text-[13.5px] font-medium text-[#171717]">
-                {bill.partyName || "—"}
-              </div>
-              {bill.address && (
-                <div className="mt-0.5 text-[11px] text-[#3f3f46]">
-                  {bill.address}
-                </div>
-              )}
-              <div className="mt-1 grid grid-cols-2 gap-x-4 gap-y-0.5 text-[11px] text-[#3f3f46]">
-                <div>
-                  <span className="text-[#6b7280]">City: </span>
-                  {bill.city || "—"}
-                </div>
-                <div>
-                  <span className="text-[#6b7280]">State: </span>
-                  {bill.state || "—"}
-                </div>
-                <div>
-                  <span className="text-[#6b7280]">Mobile: </span>
-                  {bill.mobileNo || "—"}
-                </div>
-                <div>
-                  <span className="text-[#6b7280]">BIS Licensee: </span>
-                  {bill.bisLicensee || "—"}
-                </div>
-                <div>
-                  <span className="text-[#6b7280]">GSTIN: </span>
-                  {bill.gstin || "—"}
-                </div>
-                <div>
-                  <span className="text-[#6b7280]">Code: </span>
-                  {bill.partyCode || "—"}
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded border border-[#e4e4e7] bg-[#fafafa] p-2.5 text-[11px] print:bg-white">
-              <div className="text-[10.5px] font-medium uppercase tracking-[0.04em] text-[#6b7280]">
-                Bill Summary
-              </div>
-              <div className="mt-1.5 space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-[#6b7280]">Location</span>
-                  <span className="font-medium text-[#171717]">
-                    {bill.stationType}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6b7280]">Received Wt</span>
-                  <span className="font-medium text-[#171717]">
-                    {bill.totalRecWeight.toFixed(3)} g
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6b7280]">Received Pcs</span>
-                  <span className="font-medium text-[#171717]">
-                    {bill.totalRecPieces}
-                  </span>
-                </div>
-                {showRejectedCol && (
-                  <div className="flex justify-between">
-                    <span className="text-[#6b7280]">Rejected Pcs</span>
-                    <span className="font-medium text-[#171717]">
-                      {bill.totalRejectedPcs}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Product Details Table */}
-          <div className="mt-3">
-            <table className="w-full border-collapse border border-[#d4d4d8] text-left text-[11px]">
-              <thead>
-                <tr className="bg-[#f4f4f5] text-[#171717]">
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 text-center font-medium">
-                    S.No
-                  </th>
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 font-medium">
-                    Product Name
-                  </th>
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 font-medium">
-                    Request No
-                  </th>
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 font-medium">
-                    HSN Code
-                  </th>
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 text-right font-medium">
-                    Rec Wt (g)
-                  </th>
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 text-right font-medium">
-                    Rec Pcs
-                  </th>
-                  {showRejectedCol && (
-                    <th className="border border-[#d4d4d8] px-2 py-1.5 text-right font-medium">
-                      Rejected Pcs
-                    </th>
-                  )}
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 text-right font-medium">
-                    Rate
-                  </th>
-                  <th className="border border-[#d4d4d8] px-2 py-1.5 text-right font-medium">
-                    Amount
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {bill.items.map((row, idx) => (
-                  <tr key={row.id}>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5 text-center">
-                      {idx + 1}
-                    </td>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5 font-medium">
-                      {row.productName}
-                      {row.c2 ? " (C2)" : ""}
-                    </td>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5">
-                      {row.requestNo || "—"}
-                    </td>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5">
-                      {row.hsnCode || "—"}
-                    </td>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5 text-right">
-                      {row.recWeight.toFixed(3)}
-                    </td>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5 text-right">
-                      {row.recPieces}
-                    </td>
-                    {showRejectedCol && (
-                      <td className="border border-[#e4e4e7] px-2 py-1.5 text-right">
-                        {row.rejectedPcs}
-                      </td>
-                    )}
-                    <td className="border border-[#e4e4e7] px-2 py-1.5 text-right">
-                      {formatMoney(row.rate)}
-                    </td>
-                    <td className="border border-[#e4e4e7] px-2 py-1.5 text-right font-medium">
-                      {formatMoney(row.amount)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="bg-[#fafafa] font-medium">
-                  <td
-                    colSpan={4}
-                    className="border border-[#d4d4d8] px-2 py-1.5 text-right"
-                  >
-                    Total
-                  </td>
-                  <td className="border border-[#d4d4d8] px-2 py-1.5 text-right">
-                    {bill.totalRecWeight.toFixed(3)}
-                  </td>
-                  <td className="border border-[#d4d4d8] px-2 py-1.5 text-right">
-                    {bill.totalRecPieces}
-                  </td>
-                  {showRejectedCol && (
-                    <td className="border border-[#d4d4d8] px-2 py-1.5 text-right">
-                      {bill.totalRejectedPcs}
-                    </td>
-                  )}
-                  <td className="border border-[#d4d4d8] px-2 py-1.5 text-right">
-                    —
-                  </td>
-                  <td className="border border-[#d4d4d8] px-2 py-1.5 text-right">
-                    {formatMoney(bill.amountBeforeTax)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-
-          {/* Bank Details + Tax Totals */}
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2">
-            {/* Left: Words, Narration & Bank Details */}
-            <div className="space-y-3 text-[11px]">
-              <div className="rounded border border-[#e4e4e7] p-2.5">
-                <div className="text-[10.5px] font-medium uppercase tracking-[0.04em] text-[#6b7280]">
-                  Amount in Words
-                </div>
-                <div className="mt-0.5 font-medium text-[#171717]">
-                  {bill.inWords}
-                </div>
-                {bill.narration && (
-                  <div className="mt-1.5 border-t border-[#f0f1f3] pt-1.5 text-[#3f3f46]">
-                    <span className="text-[#6b7280]">Narration: </span>
-                    {bill.narration}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded border border-[#e4e4e7] p-2.5">
-                <div className="text-[10.5px] font-medium uppercase tracking-[0.04em] text-[#6b7280]">
-                  Bank Details
-                </div>
-                <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[#3f3f46]">
-                  <div>
-                    <span className="text-[#6b7280]">Company: </span>
-                    {bank.companyName || "—"}
-                  </div>
-                  <div>
-                    <span className="text-[#6b7280]">Place: </span>
-                    {bank.place || "—"}
-                  </div>
-                  <div>
-                    <span className="text-[#6b7280]">Bank: </span>
-                    {bank.bankName || "—"}
-                  </div>
-                  <div>
-                    <span className="text-[#6b7280]">Branch: </span>
-                    {bank.branch || "—"}
-                  </div>
-                  <div>
-                    <span className="text-[#6b7280]">A/C No: </span>
-                    {bank.bankAccount || "—"}
-                  </div>
-                  <div>
-                    <span className="text-[#6b7280]">IFSC: </span>
-                    {bank.ifscCode || "—"}
-                  </div>
-                  <div className="col-span-2">
-                    <span className="text-[#6b7280]">UPI No: </span>
-                    {bank.upiNo || "—"}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Right: Tax Breakdown & Signatory */}
-            <div className="flex flex-col justify-between gap-3">
-              <div className="rounded border border-[#d4d4d8] p-3 text-[11.5px]">
-                <div className="space-y-1.5">
-                  <div className="flex justify-between">
-                    <span className="text-[#52525b]">Amount Before Tax</span>
-                    <span className="font-medium">
-                      {formatMoney(bill.amountBeforeTax)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#52525b]">
-                      CGST ({bill.cgstPercent}%)
-                    </span>
-                    <span>{formatMoney(bill.cgstAmount)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#52525b]">
-                      SGST ({bill.sgstPercent}%)
-                    </span>
-                    <span>{formatMoney(bill.sgstAmount)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#52525b]">
-                      IGST ({bill.igstPercent}%)
-                    </span>
-                    <span>{formatMoney(bill.igstAmount)}</span>
-                  </div>
-                  <div className="flex justify-between border-t border-[#171717] pt-2 text-[13.5px] font-medium text-[#171717]">
-                    <span>Net Amount</span>
-                    <span>₹ {formatMoney(bill.netAmount)}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-end justify-between border-t border-[#e4e4e7] pt-6 text-[11px] text-[#52525b]">
-                <span>Receiver&apos;s Signature</span>
-                <div className="text-right">
-                  <div className="font-medium text-[#171717]">
-                    For {info.companyName || "SS Halmark"}
-                  </div>
-                  <div className="mt-4">Authorised Signatory</div>
-                </div>
-              </div>
-            </div>
-          </div>
+        <div className="space-y-6 print:space-y-0">
+          <InvoiceA5Sheet bill={bill} settings={settings} copyLabel="ORIGINAL" />
+          <div className="hidden print:block print:break-before-page" />
+          <InvoiceA5Sheet bill={bill} settings={settings} copyLabel="DUPLICATE" />
         </div>
       </div>
     </div>
