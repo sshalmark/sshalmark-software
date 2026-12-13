@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { UserAccountsModule } from "@/components/UserAccountsModule";
 
 export const metadata: Metadata = {
   title: "User Accounts",
 };
 
 export default function UserAccountsPage() {
-  return <ComingSoonPage path="/utilities/user-accounts" />;
+  return <UserAccountsModule />;
 }

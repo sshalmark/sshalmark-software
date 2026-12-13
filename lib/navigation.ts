@@ -292,6 +292,7 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
         description: "Manage operator logins, roles, and module-level permissions.",
         icon: "shield",
         previewColumns: ["user_id", "username", "role", "last_active", "status"],
+        ready: true,
       },
       {
         label: "BackUp",
@@ -299,6 +300,7 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
         description: "Create, download, and verify scheduled database backup snapshots.",
         icon: "database",
         previewColumns: ["snapshot_id", "created_at", "size", "destination", "status"],
+        ready: true,
       },
       {
         label: "Settings",

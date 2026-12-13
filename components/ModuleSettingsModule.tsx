@@ -27,7 +27,8 @@ const MODULES_LIST: Array<{
   {
     id: "hallmark_bill",
     label: "Hallmark Bill",
-    subtitle: "Default piece rate and C2 value applied automatically in Hallmarking Bill",
+    subtitle:
+      "Default piece rate and C2 value applied automatically in Hallmarking Bill",
   },
 ];
 
@@ -55,6 +56,7 @@ export function ModuleSettingsModule() {
           setC2Value(String(res.hallmarkBill.c2Rate));
         }
         setIsLoading(false);
+        requestAnimationFrame(() => firstInputRef.current?.focus());
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -75,6 +77,7 @@ export function ModuleSettingsModule() {
     if (event.key !== "Enter") return;
     const target = event.target as HTMLElement | null;
     if (!target || target.tagName === "BUTTON") return;
+    if (target.id === "ms-hb-c2") return; // Final field submits form
     event.preventDefault();
     focusNextFormControl(target);
   };
@@ -117,6 +120,7 @@ export function ModuleSettingsModule() {
         "settings/modules"
       );
       toast.success("Hallmark Bill module settings saved.");
+      firstInputRef.current?.focus();
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to save module settings."
@@ -131,123 +135,109 @@ export function ModuleSettingsModule() {
     MODULES_LIST.find((m) => m.id === selectedModule) ?? MODULES_LIST[0];
 
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa]">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-          <Link
-            href="/"
-            className="text-[#6b7280] transition-colors hover:text-[#171717]"
-          >
-            Overview
-          </Link>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">Utilities</span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="truncate font-medium text-[#171717]">
-            Module Settings
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+      {/* Top Copper Title Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            MODULE SETTINGS
+          </span>
+          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
+            {currentModuleMeta.label}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Link
             href="/transactions/hallmarking-bill"
-            className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-normal text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#171717]"
+            className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
           >
             Open Hallmarking Bill
+          </Link>
+          <Link
+            href="/utilities/settings"
+            className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
+          >
+            Settings
+          </Link>
+          <Link
+            href="/"
+            className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+          >
+            Exit
           </Link>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col gap-4 p-4 sm:p-5">
-        <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
-          {/* Card Header */}
-          <div className="flex items-center gap-3 border-b border-[#e6e8eb] px-5 py-4">
-            <span className="flex h-8 w-8 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-              <SubMenuIcon name="settings" className="h-4 w-4" />
-            </span>
-            <div>
-              <h1 className="text-[15px] font-medium text-[#171717]">
-                Module Settings
-              </h1>
-              <p className="text-[12px] font-normal text-[#6b7280]">
-                Configure default rates and billing rules per module
-              </p>
+      {/* Centered Single-Viewport Module Settings Box */}
+      <div className="flex flex-1 items-center justify-center overflow-y-auto p-4 lg:overflow-hidden">
+        <div className="flex w-full max-w-[820px] flex-col overflow-hidden border border-[#71717a] bg-white shadow-xs md:h-[420px] md:flex-row">
+          {/* Inner Module Sidebar */}
+          <aside className="w-full shrink-0 border-b border-[#9ca3af] bg-[#d4d4d8] p-2.5 md:w-52 md:border-r md:border-b-0">
+            <div className="mb-2 border-b border-[#a1a1aa] px-1.5 pb-1 text-[11px] font-medium tracking-[0.04em] text-[#27272a] uppercase">
+              Modules
             </div>
-          </div>
+            <nav aria-label="Module settings list" className="space-y-1">
+              {MODULES_LIST.map((mod) => {
+                const isActive = selectedModule === mod.id;
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedModule(mod.id);
+                      requestAnimationFrame(() =>
+                        firstInputRef.current?.focus()
+                      );
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between border px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                      isActive
+                        ? "border-[#0284c7] bg-[#e0f2fe] font-medium text-[#0c4a6e]"
+                        : "border-transparent bg-white text-[#27272a] hover:bg-[#fefce8]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <SubMenuIcon
+                        name="fileText"
+                        className={`h-3.5 w-3.5 ${
+                          isActive ? "text-[#0284c7]" : "text-[#52525b]"
+                        }`}
+                      />
+                      <span>{mod.label}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
 
-          {/* Left Sidebar + Right Settings Panel */}
-          <div className="flex flex-1 flex-col md:flex-row">
-            {/* Inner Left Sidebar */}
-            <aside className="w-full shrink-0 border-b border-[#e6e8eb] bg-[#fafafa] p-3 md:w-56 md:border-r md:border-b-0">
-              <div className="mb-2 px-2 text-[11px] font-medium uppercase tracking-[0.04em] text-[#8b8d94]">
-                Modules
-              </div>
-              <nav aria-label="Module settings list" className="space-y-1">
-                {MODULES_LIST.map((mod) => {
-                  const isActive = selectedModule === mod.id;
-                  return (
-                    <button
-                      key={mod.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedModule(mod.id);
-                        requestAnimationFrame(() =>
-                          firstInputRef.current?.focus()
-                        );
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-left text-[12.5px] transition-colors ${
-                        isActive
-                          ? "border border-[#bbf7d0] bg-[#ecfdf5] font-medium text-[#047857]"
-                          : "font-normal text-[#3f3f46] hover:bg-white hover:text-[#171717]"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <SubMenuIcon
-                          name="fileText"
-                          className={`h-3.5 w-3.5 ${
-                            isActive ? "text-[#18a957]" : "text-[#6b7280]"
-                          }`}
-                        />
-                        <span>{mod.label}</span>
-                      </span>
-                      {isActive && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#18a957]" />
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-            </aside>
-
-            {/* Right Detail Panel */}
-            <div className="flex-1 p-5">
-              <div className="mb-4 border-b border-[#f0f1f3] pb-3">
-                <h2 className="text-[14px] font-medium text-[#171717]">
+          {/* Right Form & Sky-Blue Footer */}
+          <form
+            onSubmit={handleSaveHallmarkBill}
+            onKeyDown={handleFormKeyDown}
+            className="flex flex-1 flex-col justify-between overflow-hidden"
+          >
+            <div className="flex-1 overflow-y-auto p-5">
+              <div className="mb-4 border-b border-[#d4d4d8] pb-2.5">
+                <h1 className="text-[13.5px] font-medium text-[#18181b]">
                   {currentModuleMeta.label}
-                </h2>
-                <p className="mt-0.5 text-[12px] font-normal text-[#6b7280]">
+                </h1>
+                <p className="mt-0.5 text-[11.5px] text-[#52525b]">
                   {currentModuleMeta.subtitle}
                 </p>
               </div>
 
               {isLoading ? (
-                <div className="space-y-3 py-2">
-                  <div className="h-8 w-64 rounded bg-[#f4f4f5]" />
-                  <div className="h-8 w-64 rounded bg-[#f4f4f5]" />
+                <div className="py-6 text-[12px] text-[#6b7280]">
+                  Loading module settings...
                 </div>
               ) : (
-                <form
-                  onSubmit={handleSaveHallmarkBill}
-                  onKeyDown={handleFormKeyDown}
-                  className="max-w-xl space-y-4"
-                >
+                <div className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="flex flex-col gap-1">
                       <label
                         htmlFor="ms-hb-rate"
-                        className="text-[11.5px] font-medium text-[#52525b]"
+                        className="text-[11.5px] font-normal text-[#18181b]"
                       >
                         Rate Value (₹ / piece)
                       </label>
@@ -259,14 +249,14 @@ export function ModuleSettingsModule() {
                         onValueChange={setRateValue}
                         placeholder="e.g. 75.00"
                         disabled={isSaving}
-                        className="h-8.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                        className="h-7.5 border border-[#71717a] bg-[#e0fbfc] px-2 text-right text-[12px] text-[#171717] tabular-nums outline-none focus:border-[#0284c7]"
                       />
                     </div>
 
                     <div className="flex flex-col gap-1">
                       <label
                         htmlFor="ms-hb-c2"
-                        className="text-[11.5px] font-medium text-[#52525b]"
+                        className="text-[11.5px] font-normal text-[#18181b]"
                       >
                         C2 Value (₹ / piece)
                       </label>
@@ -277,36 +267,52 @@ export function ModuleSettingsModule() {
                         onValueChange={setC2Value}
                         placeholder="e.g. 50.00"
                         disabled={isSaving}
-                        className="h-8.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                        className="h-7.5 border border-[#71717a] bg-[#e0fbfc] px-2 text-right text-[12px] text-[#171717] tabular-nums outline-none focus:border-[#0284c7]"
                       />
                     </div>
                   </div>
 
-                  <div className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-3 py-2.5 text-[11.5px] text-[#52525b]">
-                    In <span className="font-medium text-[#171717]">Hallmarking Bill</span>, item Rate is auto-filled and locked to{" "}
-                    <span className="font-medium text-[#171717]">Rate Value</span>. When the{" "}
-                    <span className="font-medium text-[#171717]">C2</span> checkbox is ticked, Amount is set to{" "}
-                    <span className="font-medium text-[#047857]">C2 Value</span>; otherwise{" "}
-                    <span className="font-medium text-[#047857]">
+                  <div className="border border-[#d4d4d8] bg-[#fefce8] px-3 py-2 text-[11.5px] text-[#3f3f46]">
+                    In{" "}
+                    <span className="font-medium text-[#18181b]">
+                      Hallmarking Bill
+                    </span>
+                    , item Rate is auto-filled and locked to{" "}
+                    <span className="font-medium text-[#18181b]">
+                      Rate Value
+                    </span>
+                    . When the{" "}
+                    <span className="font-medium text-[#18181b]">C2</span>{" "}
+                    checkbox is ticked, Amount is set to{" "}
+                    <span className="font-medium text-[#0c4a6e]">C2 Value</span>
+                    ; otherwise{" "}
+                    <span className="font-medium text-[#0c4a6e]">
                       Amount = (Received Pcs + Rejected Pcs) × Rate Value
-                    </span>.
+                    </span>
+                    .
                   </div>
-
-                  <div className="flex justify-end border-t border-[#f0f1f3] pt-3">
-                    <button
-                      type="submit"
-                      disabled={isSaving}
-                      className="inline-flex h-8.5 cursor-pointer items-center rounded-md bg-[#18a957] px-5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
-                    >
-                      {isSaving ? "Saving..." : "Save"}
-                    </button>
-                  </div>
-                </form>
+                </div>
               )}
             </div>
-          </div>
-        </section>
-      </main>
+
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#71717a] bg-[#8fd3f4] px-4 py-2">
+              <button
+                type="submit"
+                disabled={isSaving || isLoading}
+                className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isSaving ? "Saving..." : "Save"}
+              </button>
+              <Link
+                href="/"
+                className="inline-flex h-8 min-w-[96px] items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white"
+              >
+                Cancel
+              </Link>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
   );
 }
