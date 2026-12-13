@@ -342,19 +342,36 @@ async function fetchCashBookDataset(
     }
   });
 
-  // 4. Expenses -> Cash Kharchu, PP Karchu, or Bank Debit
+  // 4. Expenses / Journal Entries -> Cash Kharchu/Jama, PP Karchu/Jama, or Bank Debit
   mapCollectionDocs(expSnap.docs, (docSnap) => {
     const d = docSnap.data();
     const date = String(d.expenseDate ?? d.entryDate ?? d.date ?? "").trim();
-    const entryNo = String(d.entryNo ?? d.voucherNo ?? "").trim();
+    const entryNo = String(d.voucherNo ?? d.entryNo ?? "").trim();
     const particulars = String(
-      d.expenseName ?? d.particulars ?? d.category ?? d.description ?? "Expense"
+      d.ledgerName ?? d.expenseName ?? d.particulars ?? d.category ?? d.description ?? "Expense"
     ).trim();
-    const amount = roundTwo(Number(d.amount ?? d.paidAmount ?? 0));
+    const debitAmt = roundTwo(
+      Number(
+        d.debitAmount ??
+          (d.entryType === "credit" ? 0 : d.amount ?? d.paidAmount ?? 0)
+      )
+    );
+    const creditAmt = roundTwo(
+      Number(
+        d.creditAmount ??
+          (d.entryType === "credit" ? d.amount ?? d.paidAmount ?? 0 : 0)
+      )
+    );
+    const amount = debitAmt > 0 ? debitAmt : creditAmt;
+    const isCredit = creditAmt > 0 && debitAmt <= 0;
     const paymentMode = String(d.paymentMode ?? d.mode ?? "Cash")
       .trim()
       .toLowerCase();
     const refNo = String(d.chequeNo ?? d.referenceNo ?? entryNo).trim();
+    const narrationNote = String(d.narration ?? d.description ?? "").trim();
+    const displayParticulars = narrationNote
+      ? `${particulars} · ${narrationNote}`
+      : particulars;
     const createdAtMs = extractCreatedAtMs(d.createdAt);
 
     if (amount <= 0) return;
@@ -369,21 +386,21 @@ async function fetchCashBookDataset(
       bankEvents.push({
         id: `exp-bank-${docSnap.id}`,
         date,
-        particulars: `Expense · ${particulars}`,
+        particulars: `Journal · ${displayParticulars}`,
         chequeCardNo: refNo,
-        credit: 0,
-        debit: amount,
+        credit: isCredit ? creditAmt : 0,
+        debit: isCredit ? 0 : debitAmt,
         createdAtMs,
       });
     } else if (paymentMode === "upi" || paymentMode === "phonepe") {
       cashEvents.push({
         id: `exp-upi-${docSnap.id}`,
         date,
-        type: "EXPENSE (UPI)",
-        particulars,
+        type: isCredit ? "JOURNAL (PHONEPE)" : "EXPENSE (PHONEPE)",
+        particulars: displayParticulars,
         entryNo,
-        ppJama: 0,
-        ppKarchu: amount,
+        ppJama: isCredit ? creditAmt : 0,
+        ppKarchu: isCredit ? 0 : debitAmt,
         jama: 0,
         kharchu: 0,
         cashWdr: 0,
@@ -394,13 +411,13 @@ async function fetchCashBookDataset(
       cashEvents.push({
         id: `exp-cash-${docSnap.id}`,
         date,
-        type: "EXPENSE",
-        particulars,
+        type: isCredit ? "JOURNAL (CASH)" : "EXPENSE",
+        particulars: displayParticulars,
         entryNo,
         ppJama: 0,
         ppKarchu: 0,
-        jama: 0,
-        kharchu: amount,
+        jama: isCredit ? creditAmt : 0,
+        kharchu: isCredit ? 0 : debitAmt,
         cashWdr: 0,
         cashDep: 0,
         createdAtMs,

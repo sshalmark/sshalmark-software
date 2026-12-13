@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { ExpensesModule } from "@/components/ExpensesModule";
 
 export const metadata: Metadata = {
-  title: "Expenses",
+  title: "Journal Entry (Expenses)",
 };
 
 export default function ExpensesPage() {
-  return <ComingSoonPage path="/transactions/expenses" />;
+  return <ExpensesModule />;
 }

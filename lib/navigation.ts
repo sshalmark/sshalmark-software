@@ -119,9 +119,10 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
       {
         label: "Expenses",
         href: "/transactions/expenses",
-        description: "Record operational vouchers, lab consumables, and daily expenses.",
+        description: "Record operational journal vouchers (Cash / PhonePe Debit & Credit).",
         icon: "receipt",
         previewColumns: ["voucher_no", "expense_date", "head", "payment_mode", "amount"],
+        ready: true,
       },
       {
         label: "HUID Token",
