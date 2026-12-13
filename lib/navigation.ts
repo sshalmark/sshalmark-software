@@ -85,6 +85,7 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
         description: "Store bank accounts, IFSC codes, branch details, and ledger mappings.",
         icon: "landmark",
         previewColumns: ["bank_id", "bank_name", "branch", "ifsc_code", "account_no"],
+        ready: true,
       },
       {
         label: "Customer Opening",
@@ -92,6 +93,7 @@ export const NAVIGATION_MENU: MainMenuItem[] = [
         description: "Set and adjust customer opening debit and credit balances for the fiscal year.",
         icon: "wallet",
         previewColumns: ["customer_name", "opening_date", "debit_bal", "credit_bal", "remarks"],
+        ready: true,
       },
     ],
   },

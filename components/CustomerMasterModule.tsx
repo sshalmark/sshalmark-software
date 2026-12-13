@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -29,9 +30,9 @@ import {
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
-import { SubMenuIcon } from "@/components/Icons";
+import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
-import { SearchableSelect } from "@/components/SearchableSelect";
+import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
 
@@ -42,8 +43,14 @@ const ConfirmDeleteModal = dynamic(
 
 const PAGE_SIZE = 24;
 
-const CATEGORY_OPTIONS = ["Customer", "Dealer", "Retailer", "Job Work"];
-const STATION_TYPE_OPTIONS: StationType[] = ["Local", "Out Station"];
+const CATEGORY_OPTIONS = [
+  "Customer",
+  "Dealer",
+  "Retailer",
+  "Job Work",
+  "Cash Customer",
+];
+const STATION_TYPE_OPTIONS: StationType[] = ["Out Station", "Local"];
 const ID_PROOF_OPTIONS = [
   "Aadhaar Card",
   "PAN Card",
@@ -54,6 +61,16 @@ const ID_PROOF_OPTIONS = [
 ];
 
 type StationType = "Local" | "Out Station";
+
+interface CityDropdownItem {
+  cityName: string;
+  stateName: string;
+}
+
+interface StateDropdownItem {
+  stateName: string;
+  stateCode: string;
+}
 
 interface CustomerFormState {
   category: string;
@@ -169,8 +186,8 @@ async function fetchCustomersPage(
 }
 
 async function fetchDropdownOptions(): Promise<{
-  cities: string[];
-  states: string[];
+  cities: CityDropdownItem[];
+  states: StateDropdownItem[];
 }> {
   const [citiesSnap, statesSnap] = await Promise.all([
     serverGetDocs(
@@ -183,23 +200,30 @@ async function fetchDropdownOptions(): Promise<{
     ),
   ]);
 
-  const cities = Array.from(
-    new Set(
-      citiesSnap.docs
-        .map((d) => String(d.data().cityName ?? "").trim())
-        .filter(Boolean)
-    )
-  );
+  const citiesMap = new Map<string, CityDropdownItem>();
+  for (const d of citiesSnap.docs) {
+    const data = d.data();
+    const cityName = String(data.cityName ?? "").trim();
+    const stateName = String(data.stateName ?? "").trim();
+    if (cityName && !citiesMap.has(cityName.toLowerCase())) {
+      citiesMap.set(cityName.toLowerCase(), { cityName, stateName });
+    }
+  }
 
-  const states = Array.from(
-    new Set(
-      statesSnap.docs
-        .map((d) => String(d.data().stateName ?? "").trim())
-        .filter(Boolean)
-    )
-  );
+  const statesMap = new Map<string, StateDropdownItem>();
+  for (const d of statesSnap.docs) {
+    const data = d.data();
+    const stateName = String(data.stateName ?? "").trim();
+    const stateCode = String(data.stateCode ?? "").trim();
+    if (stateName && !statesMap.has(stateName.toLowerCase())) {
+      statesMap.set(stateName.toLowerCase(), { stateName, stateCode });
+    }
+  }
 
-  return { cities, states };
+  return {
+    cities: Array.from(citiesMap.values()),
+    states: Array.from(statesMap.values()),
+  };
 }
 
 export function CustomerMasterModule() {
@@ -211,14 +235,17 @@ export function CustomerMasterModule() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  const [cityOptions, setCityOptions] = useState<string[]>([]);
-  const [stateOptions, setStateOptions] = useState<string[]>([]);
+  const [cityItems, setCityItems] = useState<CityDropdownItem[]>([]);
+  const [stateItems, setStateItems] = useState<StateDropdownItem[]>([]);
 
   const [items, setItems] = useState<CustomerRecord[]>([]);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupFilter, setLookupFilter] = useState("");
 
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
@@ -252,8 +279,8 @@ export function CustomerMasterModule() {
         if (customerRes.count !== null) {
           setTotalCount(customerRes.count);
         }
-        setCityOptions(dropdownRes.cities);
-        setStateOptions(dropdownRes.states);
+        setCityItems(dropdownRes.cities);
+        setStateItems(dropdownRes.states);
         setIsLoading(false);
       })
       .catch((err: unknown) => {
@@ -283,6 +310,26 @@ export function CustomerMasterModule() {
     setEditingId(null);
   };
 
+  const handleAddMode = () => {
+    resetForm();
+    setLookupOpen(false);
+    firstFieldRef.current?.focus();
+  };
+
+  const handleCitySelect = (cityName: string) => {
+    const matchedCity = cityItems.find(
+      (c) => c.cityName.toLowerCase() === cityName.toLowerCase()
+    );
+    setForm((prev) => ({
+      ...prev,
+      city: cityName,
+      state:
+        !prev.state && matchedCity?.stateName
+          ? matchedCity.stateName
+          : prev.state,
+    }));
+  };
+
   const handleStartEdit = (record: CustomerRecord) => {
     setEditingId(record.id);
     setForm({
@@ -302,13 +349,14 @@ export function CustomerMasterModule() {
       expDate: record.expDate,
       stationType: record.stationType,
     });
+    setLookupOpen(false);
     toast.info(`Editing "${record.name}".`);
-    firstFieldRef.current?.focus();
+    window.setTimeout(() => firstFieldRef.current?.focus(), 0);
   };
 
   const handleCancelEdit = () => {
     resetForm();
-    toast.info("Edit cancelled.");
+    toast.info(editingId ? "Edit cancelled." : "Form cleared.");
     firstFieldRef.current?.focus();
   };
 
@@ -318,7 +366,6 @@ export function CustomerMasterModule() {
     const target = event.target as HTMLElement | null;
     if (!target) return;
 
-    // Popover panels and dropdown/calendar triggers handle their own Enter key
     if (
       target.closest('[data-popover-panel="true"]') ||
       target.hasAttribute("data-enter-control") ||
@@ -508,15 +555,61 @@ export function CustomerMasterModule() {
     void navigateToPage(prevPage, cursor);
   };
 
-  // Ensure edited customer's existing city/state stays selectable even if not in options list
-  const mergedCityOptions =
-    form.city && !cityOptions.includes(form.city)
-      ? [form.city, ...cityOptions]
-      : cityOptions;
-  const mergedStateOptions =
-    form.state && !stateOptions.includes(form.state)
-      ? [form.state, ...stateOptions]
-      : stateOptions;
+  const cityDropdownOptions = useMemo<SelectOption[]>(() => {
+    const base = cityItems.map((c) => ({ value: c.cityName, label: c.cityName }));
+    if (
+      form.city &&
+      !cityItems.some((c) => c.cityName.toLowerCase() === form.city.toLowerCase())
+    ) {
+      return [{ value: form.city, label: form.city }, ...base];
+    }
+    return base;
+  }, [cityItems, form.city]);
+
+  const stateDropdownOptions = useMemo<SelectOption[]>(() => {
+    const base = stateItems.map((s) => ({
+      value: s.stateName,
+      label: s.stateName,
+    }));
+    if (
+      form.state &&
+      !stateItems.some((s) => s.stateName.toLowerCase() === form.state.toLowerCase())
+    ) {
+      return [{ value: form.state, label: form.state }, ...base];
+    }
+    return base;
+  }, [stateItems, form.state]);
+
+  const selectedStateCode = useMemo(() => {
+    if (!form.state) return "";
+    const matched = stateItems.find(
+      (s) => s.stateName.toLowerCase() === form.state.toLowerCase()
+    );
+    return matched?.stateCode ?? "";
+  }, [form.state, stateItems]);
+
+  const categoryDropdownOptions = useMemo<SelectOption[]>(() => {
+    const list = CATEGORY_OPTIONS.includes(form.category)
+      ? CATEGORY_OPTIONS
+      : [form.category, ...CATEGORY_OPTIONS].filter(Boolean);
+    return list.map((c) => ({
+      value: c,
+      label: c.toUpperCase(),
+    }));
+  }, [form.category]);
+
+  const filteredModalItems = useMemo(() => {
+    const term = lookupFilter.trim().toLowerCase();
+    if (!term) return items;
+    return items.filter(
+      (row) =>
+        row.name.toLowerCase().includes(term) ||
+        row.city.toLowerCase().includes(term) ||
+        row.mobileNo.toLowerCase().includes(term) ||
+        row.bisLicensee.toLowerCase().includes(term) ||
+        row.gstin.toLowerCase().includes(term)
+    );
+  }, [items, lookupFilter]);
 
   const totalItems = totalCount ?? items.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -531,661 +624,616 @@ export function CustomerMasterModule() {
   const rangeEnd = startSerial + items.length;
 
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa]">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-          <Link
-            href="/"
-            className="text-[#6b7280] transition-colors hover:text-[#171717]"
-          >
-            Overview
-          </Link>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">Masters</span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="truncate font-medium text-[#171717]">
-            Customer Master
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+      {/* Top Copper Title Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            CUSTOMER MASTER
           </span>
+          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
+            Total: {totalCount === null ? "..." : totalCount}
+          </span>
+          {editingId ? (
+            <span className="rounded border border-[#fef08a]/60 bg-[#fef08a]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#fef9c3]">
+              Editing Record
+            </span>
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            <span className="text-[#8b8d94]">Total Customers:</span>
-            <span className="font-medium text-[#171717]">
-              {totalCount === null ? "..." : totalCount}
-            </span>
-          </span>
-          <span className="hidden items-center gap-1.5 rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11.5px] font-medium text-[#047857] sm:inline-flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#18a957]" />
-            Latest {PAGE_SIZE} / page
-          </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={handleAddMode}
+            className={`inline-flex h-6.5 cursor-pointer items-center rounded border px-3 text-[11.5px] font-medium transition-colors ${
+              !editingId && !lookupOpen
+                ? "border-[#7dd3fc] bg-white text-[#1e293b] shadow-2xs"
+                : "border-white/30 bg-white/15 text-white hover:bg-white/25"
+            }`}
+          >
+            Add
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => setLookupOpen(true)}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+          >
+            Modify
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => {
+              if (editingId) {
+                const current = items.find((r) => r.id === editingId);
+                if (current) {
+                  setDeleteTarget(current);
+                  return;
+                }
+              }
+              setLookupOpen(true);
+            }}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+          >
+            Delete
+          </button>
+          <Link
+            href="/"
+            className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+          >
+            Exit
+          </Link>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5">
-        {/* Add / Edit Customer Form Card */}
-        <section className="rounded-lg border border-[#e6e8eb] bg-white">
-          <div className="flex flex-col gap-2 border-b border-[#f0f1f3] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                <SubMenuIcon name="users" className="h-3.5 w-3.5" />
-              </span>
-              <div>
-                <h1 className="text-[14px] font-medium text-[#171717]">
-                  {editingId ? "Edit Customer" : "Customer Master"}
-                </h1>
-                <p className="text-[11.5px] font-normal text-[#6b7280]">
-                  {editingId
-                    ? "Update customer details below and click Update to save changes."
-                    : "Add a customer profile below. Saved records are added directly to the list."}
-                </p>
-              </div>
+      {/* Centered Single-Viewport Card */}
+      <div className="flex flex-1 items-center justify-center overflow-y-auto p-3 sm:p-4 lg:overflow-hidden">
+        <form
+          ref={formRef}
+          onSubmit={handleSave}
+          onKeyDown={handleFormKeyDown}
+          className="w-full max-w-[590px] border border-[#71717a] bg-[#fbf7b5] shadow-xs"
+        >
+          {/* Gray Top Strip - Category */}
+          <div className="grid grid-cols-[120px_1fr] items-center gap-2 border-b border-[#9ca3af] bg-[#d4d4d8] px-4 py-1.5 sm:grid-cols-[132px_1fr]">
+            <label
+              htmlFor="cust-category"
+              className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+            >
+              Category
+            </label>
+            <div className="w-full max-w-[260px]">
+              <SearchableSelect
+                id="cust-category"
+                ariaLabel="Category"
+                value={form.category}
+                onChange={(val) => updateField("category", val)}
+                options={categoryDropdownOptions}
+                triggerRef={firstFieldRef}
+                disabled={isSaving}
+                advanceOnEnterSelect
+                compact
+              />
             </div>
           </div>
 
-          <form
-            ref={formRef}
-            onSubmit={handleSave}
-            onKeyDown={handleFormKeyDown}
-            className="space-y-4 px-4 py-4"
-          >
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-              {/* 1. Category Dropdown */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-category"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Category
-                </label>
-                <SearchableSelect
-                  id="cust-category"
-                  ariaLabel="Category"
-                  triggerRef={firstFieldRef}
-                  value={form.category}
-                  onChange={(val) => updateField("category", val)}
-                  options={CATEGORY_OPTIONS}
-                  placeholder="Select Category"
-                  searchPlaceholder="Search category..."
-                  disabled={isSaving}
-                />
-              </div>
+          {/* Pale Yellow Form Body */}
+          <div className="space-y-1.5 px-4 py-2.5">
+            {/* BIS Licensee */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-bisLicensee"
+                className="flex items-center gap-1.5 text-[11.5px] font-normal text-[#18181b]"
+              >
+                <span className="text-[10px] leading-none text-[#15803d]">▶</span>
+                <span>BIS Licensee</span>
+              </label>
+              <input
+                id="cust-bisLicensee"
+                type="text"
+                maxLength={80}
+                value={form.bisLicensee}
+                onChange={(e) => updateField("bisLicensee", e.target.value)}
+                disabled={isSaving}
+                className="h-6.5 w-full max-w-[260px] border border-[#a1a1aa] bg-[#e0fbfc] px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
 
-              {/* 2. BIS Licensee Text input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-bis"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  BIS Licensee
-                </label>
-                <input
-                  id="cust-bis"
-                  type="text"
-                  value={form.bisLicensee}
-                  onChange={(e) => updateField("bisLicensee", e.target.value)}
-                  placeholder="e.g. HM/C-1234567"
-                  disabled={isSaving}
-                  className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 4. Name Text input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-name"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Name <span className="text-[#dc2626]">*</span>
-                </label>
-                <input
-                  ref={nameInputRef}
-                  id="cust-name"
-                  type="text"
-                  value={form.name}
-                  onChange={(e) => updateField("name", e.target.value)}
-                  placeholder="Customer / Jeweller name"
-                  disabled={isSaving}
-                  className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 9. GSTIN Text input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-gstin"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  GSTIN
-                </label>
-                <input
-                  id="cust-gstin"
-                  type="text"
-                  value={form.gstin}
-                  onChange={(e) => updateField("gstin", e.target.value)}
-                  placeholder="e.g. 37AAAAA0000A1Z5"
-                  maxLength={15}
-                  disabled={isSaving}
-                  className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal uppercase text-[#171717] placeholder:normal-case placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 5. Mobile No Text input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-mobile1"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Mobile No
-                </label>
-                <input
-                  id="cust-mobile1"
-                  type="text"
-                  value={form.mobileNo}
-                  onChange={(e) => updateField("mobileNo", e.target.value)}
-                  placeholder="Primary mobile number"
-                  maxLength={20}
-                  disabled={isSaving}
-                  className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 10. Mobile No 2 Text input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-mobile2"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Mobile No 2
-                </label>
-                <input
-                  id="cust-mobile2"
-                  type="text"
-                  value={form.mobileNo2}
-                  onChange={(e) => updateField("mobileNo2", e.target.value)}
-                  placeholder="Alternate mobile number"
-                  maxLength={20}
-                  disabled={isSaving}
-                  className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 6. Phone No. Text input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-phone"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Phone No.
-                </label>
-                <input
-                  id="cust-phone"
-                  type="text"
-                  value={form.phoneNo}
-                  onChange={(e) => updateField("phoneNo", e.target.value)}
-                  placeholder="Landline / office phone"
-                  maxLength={20}
-                  disabled={isSaving}
-                  className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 3. City Dropdown */}
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor="cust-city"
-                    className="text-[11.5px] font-medium text-[#52525b]"
-                  >
-                    City
-                  </label>
-                  {mergedCityOptions.length === 0 && !isLoading && (
-                    <Link
-                      href="/masters/city-master"
-                      className="text-[10.5px] text-[#047857] hover:underline"
-                    >
-                      + Add city
-                    </Link>
-                  )}
-                </div>
+            {/* City */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-city"
+                className="flex items-center gap-1.5 text-[11.5px] font-normal text-[#18181b]"
+              >
+                <span className="text-[10px] leading-none text-[#15803d]">▶</span>
+                <span>City</span>
+              </label>
+              <div className="w-full max-w-[260px]">
                 <SearchableSelect
                   id="cust-city"
                   ariaLabel="City"
                   value={form.city}
-                  onChange={(val) => updateField("city", val)}
-                  options={mergedCityOptions}
-                  placeholder="Select City"
+                  onChange={handleCitySelect}
+                  options={cityDropdownOptions}
+                  placeholder="Select city"
                   searchPlaceholder="Search city..."
-                  emptyMessage="No cities found"
-                  allowClear
+                  emptyMessage="No cities in City Master."
                   disabled={isSaving}
+                  advanceOnEnterSelect
+                  compact
+                  triggerClassName="!bg-[#e0fbfc] !border-[#a1a1aa]"
                 />
               </div>
+            </div>
 
-              {/* 8. State Dropdown */}
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor="cust-state"
-                    className="text-[11.5px] font-medium text-[#52525b]"
-                  >
-                    State
-                  </label>
-                  {mergedStateOptions.length === 0 && !isLoading && (
-                    <Link
-                      href="/masters/state-master"
-                      className="text-[10.5px] text-[#047857] hover:underline"
-                    >
-                      + Add state
-                    </Link>
-                  )}
-                </div>
-                <SearchableSelect
-                  id="cust-state"
-                  ariaLabel="State"
-                  value={form.state}
-                  onChange={(val) => updateField("state", val)}
-                  options={mergedStateOptions}
-                  placeholder="Select State"
-                  searchPlaceholder="Search state..."
-                  emptyMessage="No states found"
-                  allowClear
-                  disabled={isSaving}
-                />
-              </div>
+            {/* Name */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-name"
+                className="flex items-center gap-1.5 text-[11.5px] font-normal text-[#18181b]"
+              >
+                <span className="text-[10px] leading-none text-[#15803d]">▶</span>
+                <span>Name</span>
+              </label>
+              <input
+                ref={nameInputRef}
+                id="cust-name"
+                type="text"
+                maxLength={140}
+                value={form.name}
+                onChange={(e) => updateField("name", e.target.value)}
+                disabled={isSaving}
+                className="h-6.5 w-full max-w-[350px] border border-[#a1a1aa] bg-[#e0fbfc] px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
 
-              {/* 11. ID Proof Dropdown + input field */}
-              <div className="flex flex-col gap-1 sm:col-span-2">
-                <label
-                  htmlFor="cust-id-proof-num"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  ID Proof
-                </label>
-                <div className="flex gap-2">
+            {/* Mobile No */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-mobileNo"
+                className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                Mobile No
+              </label>
+              <input
+                id="cust-mobileNo"
+                type="text"
+                maxLength={20}
+                value={form.mobileNo}
+                onChange={(e) => updateField("mobileNo", e.target.value)}
+                disabled={isSaving}
+                className="h-6.5 w-full max-w-[260px] border border-[#a1a1aa] bg-[#e0fbfc] px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
+
+            {/* Phone No. */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-phoneNo"
+                className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                Phone No.
+              </label>
+              <input
+                id="cust-phoneNo"
+                type="text"
+                maxLength={20}
+                value={form.phoneNo}
+                onChange={(e) => updateField("phoneNo", e.target.value)}
+                disabled={isSaving}
+                className="h-6.5 w-full max-w-[260px] border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
+
+            {/* Address */}
+            <div className="grid grid-cols-[120px_1fr] items-start gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-address"
+                className="pt-1 pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                Address
+              </label>
+              <textarea
+                id="cust-address"
+                rows={3}
+                maxLength={350}
+                value={form.address}
+                onChange={(e) => updateField("address", e.target.value)}
+                disabled={isSaving}
+                className="w-full max-w-[345px] resize-none border border-[#a1a1aa] bg-white px-2 py-1 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
+
+            {/* State + State Code */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-state"
+                className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                State
+              </label>
+              <div className="flex w-full max-w-[345px] items-center gap-1.5">
+                <div className="min-w-0 flex-1">
                   <SearchableSelect
-                    ariaLabel="ID Proof type"
+                    id="cust-state"
+                    ariaLabel="State"
+                    value={form.state}
+                    onChange={(val) => updateField("state", val)}
+                    options={stateDropdownOptions}
+                    placeholder="Select state"
+                    searchPlaceholder="Search state..."
+                    emptyMessage="No states in State Master."
+                    disabled={isSaving}
+                    advanceOnEnterSelect
+                    compact
+                    triggerClassName="!bg-[#e0fbfc] !border-[#a1a1aa]"
+                  />
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  tabIndex={-1}
+                  aria-label="State Code"
+                  value={selectedStateCode}
+                  placeholder="Code"
+                  className="h-7 w-[92px] shrink-0 border border-[#a1a1aa] bg-white px-2 text-center text-[11.5px] text-[#171717] outline-none"
+                />
+              </div>
+            </div>
+
+            {/* GSTIN */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-gstin"
+                className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                GSTIN
+              </label>
+              <input
+                id="cust-gstin"
+                type="text"
+                maxLength={20}
+                value={form.gstin}
+                onChange={(e) =>
+                  updateField("gstin", e.target.value.toUpperCase())
+                }
+                disabled={isSaving}
+                className="h-6.5 w-full max-w-[260px] border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] uppercase outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
+
+            {/* Mobile No 2 */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-mobileNo2"
+                className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                Mobile No 2
+              </label>
+              <input
+                id="cust-mobileNo2"
+                type="text"
+                maxLength={20}
+                value={form.mobileNo2}
+                onChange={(e) => updateField("mobileNo2", e.target.value)}
+                disabled={isSaving}
+                className="h-6.5 w-full max-w-[260px] border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+              />
+            </div>
+
+            {/* ID Proof + ID Number */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-idProofType"
+                className="pl-4 text-[11.5px] font-normal text-[#18181b]"
+              >
+                ID Proof
+              </label>
+              <div className="flex w-full max-w-[345px] items-center gap-1.5">
+                <div className="w-[175px] shrink-0">
+                  <SearchableSelect
+                    id="cust-idProofType"
+                    ariaLabel="ID Proof Type"
                     value={form.idProofType}
                     onChange={(val) => updateField("idProofType", val)}
-                    options={ID_PROOF_OPTIONS}
-                    placeholder="ID Proof"
-                    searchPlaceholder="Search ID proof..."
+                    options={ID_PROOF_OPTIONS.map((opt) => ({
+                      value: opt,
+                      label: opt,
+                    }))}
                     disabled={isSaving}
-                    className="w-40 shrink-0"
-                  />
-                  <input
-                    id="cust-id-proof-num"
-                    type="text"
-                    value={form.idProofNumber}
-                    onChange={(e) =>
-                      updateField("idProofNumber", e.target.value)
-                    }
-                    placeholder="Enter ID proof number"
-                    disabled={isSaving}
-                    className="h-8 min-w-0 flex-1 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
+                    advanceOnEnterSelect
+                    compact
+                    triggerClassName="!bg-[#e0fbfc] !border-[#a1a1aa]"
                   />
                 </div>
+                <input
+                  id="cust-idProofNumber"
+                  type="text"
+                  maxLength={50}
+                  value={form.idProofNumber}
+                  onChange={(e) =>
+                    updateField("idProofNumber", e.target.value)
+                  }
+                  disabled={isSaving}
+                  aria-label="ID Proof Number"
+                  className="h-7 min-w-0 flex-1 border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+                />
               </div>
+            </div>
 
-              {/* 12. Exp Date Checkbox + date */}
-              <div className="flex flex-col gap-1">
-                <label className="flex cursor-pointer items-center gap-2 text-[11.5px] font-medium text-[#52525b]">
-                  <input
-                    type="checkbox"
-                    checked={form.hasExpDate}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setForm((prev) => ({
-                        ...prev,
-                        hasExpDate: checked,
-                        expDate: checked ? prev.expDate : "",
-                      }));
-                    }}
-                    disabled={isSaving}
-                    className="h-3.5 w-3.5 rounded border-[#d4d4d8] accent-[#18a957]"
-                  />
-                  <span>Exp Date</span>
-                </label>
+            {/* Exp Date */}
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2 pt-0.5 sm:grid-cols-[132px_1fr]">
+              <label
+                htmlFor="cust-hasExpDate"
+                className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] font-normal text-[#18181b]"
+              >
+                <input
+                  id="cust-hasExpDate"
+                  type="checkbox"
+                  checked={form.hasExpDate}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setForm((prev) => ({
+                      ...prev,
+                      hasExpDate: checked,
+                      expDate: checked ? prev.expDate : "",
+                    }));
+                  }}
+                  disabled={isSaving}
+                  className="h-3.5 w-3.5 rounded border-[#a1a1aa] text-[#0284c7] focus:ring-[#0284c7]/25"
+                />
+                <span>Exp Date</span>
+              </label>
+              <div className="w-[155px]">
                 <CustomDatePicker
+                  id="cust-expDate"
                   ariaLabel="Expiry Date"
                   value={form.expDate}
                   onChange={(val) => updateField("expDate", val)}
-                  placeholder="Select Exp Date"
                   disabled={isSaving || !form.hasExpDate}
-                />
-              </div>
-
-              {/* 7. Address Multiline text */}
-              <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-                <label
-                  htmlFor="cust-address"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Address
-                </label>
-                <textarea
-                  id="cust-address"
-                  rows={2}
-                  value={form.address}
-                  onChange={(e) => updateField("address", e.target.value)}
-                  placeholder="Street, building, landmark, PIN code..."
-                  disabled={isSaving}
-                  className="w-full resize-y rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                />
-              </div>
-
-              {/* 13. Station Type (Local / Out Station) Searchable Dropdown */}
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cust-station-type"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Station Type
-                </label>
-                <SearchableSelect
-                  id="cust-station-type"
-                  ariaLabel="Station Type"
-                  value={form.stationType}
-                  onChange={(val) =>
-                    updateField(
-                      "stationType",
-                      val === "Out Station" ? "Out Station" : "Local"
-                    )
-                  }
-                  options={STATION_TYPE_OPTIONS}
-                  placeholder="Select Station Type"
-                  searchPlaceholder="Search station type..."
-                  disabled={isSaving}
+                  compact
                 />
               </div>
             </div>
 
-            <div className="flex flex-col gap-2 border-t border-[#f0f1f3] pt-3 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-[11px] font-normal text-[#8b8d94]">
-                Enter: Next field (opens dropdown/calendar to select, then moves next) · Final Enter: Save
-              </span>
-              <div className="flex items-center justify-end gap-2">
-                {editingId && (
-                  <button
-                    type="button"
-                    onClick={handleCancelEdit}
-                    disabled={isSaving}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12.5px] font-normal text-[#3f3f46] transition-colors hover:bg-[#f4f4f5]"
+            {/* Bottom Station Type Box + Blue Action Strip */}
+            <div className="flex flex-col items-stretch justify-between gap-3 pt-2 sm:flex-row sm:items-end">
+              <div
+                role="radiogroup"
+                aria-label="Station Type"
+                className="flex items-center gap-5 border border-[#d4cf8f] bg-[#fefcd2] px-4 py-1.5"
+              >
+                {STATION_TYPE_OPTIONS.map((option) => (
+                  <label
+                    key={option}
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-normal text-[#dc2626]"
                   >
-                    Cancel
-                  </button>
-                )}
+                    <input
+                      type="radio"
+                      name="stationType"
+                      value={option}
+                      checked={form.stationType === option}
+                      onChange={() => updateField("stationType", option)}
+                      disabled={isSaving}
+                      className="h-3.5 w-3.5 accent-[#1e293b]"
+                    />
+                    <span>{option}</span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border border-[#7dd3fc] bg-[#8fd3f4] px-2.5 py-2">
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isSaving
-                    ? editingId
-                      ? "Updating..."
-                      : "Saving..."
+                    ? "Saving..."
                     : editingId
-                      ? "Update Customer"
-                      : "Save Customer"}
+                    ? "Update"
+                    : "Save"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  disabled={isSaving}
+                  className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+                >
+                  Cancel
                 </button>
               </div>
             </div>
-          </form>
-        </section>
+          </div>
+        </form>
+      </div>
 
-        {/* Customers Data Table Card */}
-        <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
-          <div className="flex items-center justify-between border-b border-[#e6e8eb] bg-white px-4 py-2.5">
-            <div className="flex items-center gap-2 text-[12.5px]">
-              <span className="font-medium text-[#171717]">Customers List</span>
-              <span className="rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[11px] font-normal text-[#52525b]">
-                {totalCount === null ? "Counting..." : `${totalCount} total`}
+      {/* Modify / Delete Paginated Lookup Modal (limit 24 + count) */}
+      {lookupOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customer Directory"
+        >
+          <div className="flex max-h-[85vh] w-full max-w-[980px] flex-col border border-[#52525b] bg-white shadow-xl">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
+              <div className="flex items-center gap-2.5">
+                <span className="text-[12.5px] font-medium uppercase">
+                  Customers List — Modify / Delete
+                </span>
+                <span className="rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px]">
+                  Total: {totalCount === null ? "..." : totalCount} · Latest{" "}
+                  {PAGE_SIZE}/page
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLookupOpen(false)}
+                aria-label="Close customer list"
+                className="inline-flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e4e7] bg-[#fafafa] px-3.5 py-2">
+              <input
+                type="text"
+                value={lookupFilter}
+                onChange={(e) => setLookupFilter(e.target.value)}
+                placeholder="Filter current page by Name, City, Mobile, BIS Licensee, GSTIN..."
+                className="h-7 w-full max-w-[360px] rounded border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
+              />
+              <span className="text-[11px] text-[#52525b]">
+                Showing {rangeStart}-{rangeEnd} of {totalItems}
               </span>
             </div>
 
-            <span className="text-[11.5px] font-normal text-[#8b8d94]">
-              Limit {PAGE_SIZE} per page
-            </span>
-          </div>
+            {fetchError ? (
+              <div className="mx-3.5 mt-2 rounded border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[11.5px] text-[#b91c1c]">
+                {fetchError}
+              </div>
+            ) : null}
 
-          {fetchError && (
-            <div className="border-b border-red-200 bg-red-50 px-4 py-2.5 text-[12.5px] text-red-700">
-              {fetchError}
-            </div>
-          )}
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1080px] border-collapse text-left">
-              <thead>
-                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                  <th className="w-12 px-4 py-2 text-[11.5px] font-medium text-[#8b8d94]">
-                    #
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Name
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Category
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    BIS Licensee
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Mobile No
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Phone / Mob 2
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    City / State
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    GSTIN
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    ID Proof
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Exp Date
-                  </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                    Station
-                  </th>
-                  <th className="w-24 border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                    Action
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {isLoading ? (
-                  Array.from({ length: 6 }).map((_, idx) => (
-                    <tr
-                      key={`cust-skel-${idx}`}
-                      className="border-b border-[#f0f1f3] last:border-b-0"
-                    >
-                      <td className="px-4 py-2.5 text-[12px] text-[#a1a1aa]">
-                        {startSerial + idx + 1}
-                      </td>
-                      {Array.from({ length: 11 }).map((__, colIdx) => (
-                        <td
-                          key={`cust-skel-${idx}-${colIdx}`}
-                          className="border-l border-[#f4f4f6] px-3 py-2.5"
-                        >
-                          <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                ) : items.length === 0 ? (
+            <div className="flex-1 overflow-auto bg-[#e5e7eb]">
+              <table className="w-full min-w-[760px] border-collapse bg-white text-left">
+                <thead className="sticky top-0 z-10 bg-[#89c9e8] text-[11px] font-medium text-[#0f172a]">
                   <tr>
-                    <td
-                      colSpan={12}
-                      className="px-4 py-10 text-center text-[12.5px] font-normal text-[#8b8d94]"
-                    >
-                      No customers saved yet. Use the form above to add your first customer.
-                    </td>
+                    <th className="w-12 border-r border-b border-[#64748b] px-2 py-1.5 text-center">
+                      SNo
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      Name
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      Category
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      City
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      State
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      Mobile No
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      BIS Licensee
+                    </th>
+                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                      Station
+                    </th>
+                    <th className="w-24 border-b border-[#64748b] px-2 py-1.5 text-center">
+                      Actions
+                    </th>
                   </tr>
-                ) : (
-                  items.map((customer, idx) => (
-                    <tr
-                      key={customer.id}
-                      className={`border-b border-[#f0f1f3] transition-colors last:border-b-0 ${
-                        editingId === customer.id
-                          ? "bg-[#eff6ff]/60"
-                          : "hover:bg-[#fafafa]"
-                      }`}
-                    >
-                      <td className="px-4 py-2.5 text-[12px] font-normal text-[#8b8d94]">
-                        {startSerial + idx + 1}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px]">
-                        <div className="font-medium text-[#171717]">
-                          {customer.name}
-                        </div>
-                        {customer.address && (
-                          <div className="max-w-[200px] truncate text-[11px] font-normal text-[#8b8d94]">
-                            {customer.address}
-                          </div>
-                        )}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        {customer.category || "Customer"}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        {customer.bisLicensee || "—"}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        {customer.mobileNo || "—"}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#52525b]">
-                        <div>{customer.phoneNo || "—"}</div>
-                        {customer.mobileNo2 && (
-                          <div className="text-[11px] text-[#8b8d94]">
-                            {customer.mobileNo2}
-                          </div>
-                        )}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        <div>{customer.city || "—"}</div>
-                        {customer.state && (
-                          <div className="text-[11px] text-[#8b8d94]">
-                            {customer.state}
-                          </div>
-                        )}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        {customer.gstin || "—"}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                        {customer.idProofNumber ? (
-                          <div>
-                            <div className="text-[11px] text-[#8b8d94]">
-                              {customer.idProofType}
-                            </div>
-                            <div>{customer.idProofNumber}</div>
-                          </div>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#52525b]">
-                        {customer.hasExpDate && customer.expDate
-                          ? customer.expDate
-                          : "—"}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
-                        <span
-                          className={`inline-flex rounded border px-2 py-0.5 ${
-                            customer.stationType === "Out Station"
-                              ? "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
-                              : "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                          }`}
-                        >
-                          {customer.stationType}
-                        </span>
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <EditActionButton
-                            onClick={() => handleStartEdit(customer)}
-                            label={`Edit ${customer.name}`}
-                          />
-                          <DeleteActionButton
-                            onClick={() => setDeleteTarget(customer)}
-                            label={`Delete ${customer.name}`}
-                          />
-                        </div>
+                </thead>
+                <tbody className="text-[11.5px] text-[#18181b]">
+                  {isLoading ? (
+                    <tr>
+                      <td
+                        colSpan={9}
+                        className="py-10 text-center text-[#6b7280]"
+                      >
+                        Loading customers...
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pagination Footer */}
-          <div className="flex flex-col gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-[12px] font-normal text-[#6b7280]">
-              {totalCount === null ? (
-                <span>Loading count...</span>
-              ) : totalItems === 0 ? (
-                <span>Showing 0 of 0 customers</span>
-              ) : (
-                <span>
-                  Showing{" "}
-                  <span className="font-medium text-[#171717]">
-                    {rangeStart}–{rangeEnd}
-                  </span>{" "}
-                  of{" "}
-                  <span className="font-medium text-[#171717]">
-                    {totalItems}
-                  </span>{" "}
-                  customers
-                </span>
-              )}
+                  ) : filteredModalItems.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={9}
+                        className="py-10 text-center text-[#6b7280]"
+                      >
+                        No customers found.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredModalItems.map((row, idx) => (
+                      <tr
+                        key={row.id}
+                        className="border-b border-[#e4e4e7] hover:bg-[#fefce8]"
+                      >
+                        <td className="border-r border-[#e4e4e7] px-2 py-1 text-center text-[#52525b]">
+                          {startSerial + idx + 1}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 font-medium">
+                          {row.name}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 text-[#52525b]">
+                          {row.category || "Customer"}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                          {row.city || "—"}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                          {row.state || "—"}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 tabular-nums">
+                          {row.mobileNo || "—"}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                          {row.bisLicensee || "—"}
+                        </td>
+                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                          {row.stationType}
+                        </td>
+                        <td className="px-2 py-1">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <EditActionButton
+                              label={`Edit ${row.name}`}
+                              onClick={() => handleStartEdit(row)}
+                            />
+                            <DeleteActionButton
+                              label={`Delete ${row.name}`}
+                              onClick={() => setDeleteTarget(row)}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="mr-1 text-[12px] font-normal text-[#6b7280]">
-                Page{" "}
-                <span className="font-medium text-[#171717]">
-                  {pageIndex + 1}
-                </span>{" "}
-                of{" "}
-                <span className="font-medium text-[#171717]">
-                  {totalPages}
-                </span>
+            <div className="flex shrink-0 items-center justify-between border-t border-[#d4d4d8] bg-[#fafafa] px-3.5 py-2 text-[11.5px]">
+              <span className="text-[#52525b]">
+                Page {pageIndex + 1} of {totalPages}
               </span>
-              <button
-                type="button"
-                onClick={handlePrevPage}
-                disabled={!hasPrevPage}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] font-normal text-[#27272a] transition-colors hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                onClick={handleNextPage}
-                disabled={!hasNextPage}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] font-normal text-[#27272a] transition-colors hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Next
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePrevPage}
+                  disabled={!hasPrevPage}
+                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#d4d4d8] bg-white px-3 text-[#18181b] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextPage}
+                  disabled={!hasNextPage}
+                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#d4d4d8] bg-white px-3 text-[#18181b] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Next
+                </button>
+              </div>
             </div>
           </div>
-        </section>
-      </main>
+        </div>
+      ) : null}
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
         title="Delete Customer"
-        description={`Are you sure you want to delete "${deleteTarget?.name ?? "this customer"}"? This action cannot be undone.`}
+        description={`Are you sure you want to delete "${deleteTarget?.name ?? ""}"? This action cannot be undone.`}
         isDeleting={isDeleting}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => {
+          if (!isDeleting) setDeleteTarget(null);
+        }}
         onConfirm={() => void handleConfirmDelete()}
       />
     </div>

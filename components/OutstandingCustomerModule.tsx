@@ -72,7 +72,7 @@ async function fetchOutstandingData(asOfDate: string): Promise<{
   debitsById: Record<string, number>;
   creditsById: Record<string, number>;
 }> {
-  const [custSnap, hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
+  const [custSnap, hbSnap, tcSnap, cbSnap, rcSnap, opSnap] = await Promise.all([
     serverGetDocs(
       query(collection(db, "customers"), orderBy("name", "asc")),
       "customers:outstanding"
@@ -106,6 +106,10 @@ async function fetchOutstandingData(asOfDate: string): Promise<{
         ? query(collection(db, "receipts"), where("entryDate", "<=", asOfDate))
         : collection(db, "receipts"),
       "receipts:outstanding"
+    ),
+    serverGetDocs(
+      collection(db, "customerOpenings"),
+      "customerOpenings:outstanding"
     ),
   ]);
 
@@ -155,6 +159,13 @@ async function fetchOutstandingData(asOfDate: string): Promise<{
     const d = docSnap.data();
     const received = Number(d.paidCash ?? 0) + Number(d.discount ?? 0);
     addCredit(String(d.ledgerId ?? ""), received);
+  }
+
+  for (const docSnap of opSnap.docs) {
+    const d = docSnap.data();
+    const opDate = String(d.openingDate ?? "").trim();
+    if (asOfDate && opDate && opDate > asOfDate) continue;
+    addDebit(String(d.customerId ?? ""), Number(d.amount ?? 0));
   }
 
   return { customers, debitsById, creditsById };

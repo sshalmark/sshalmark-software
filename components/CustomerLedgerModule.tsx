@@ -192,7 +192,7 @@ async function fetchCustomerLedgerData(
   toDate: string
 ): Promise<CustomerLedgerFetchResult> {
   if (mode === "cash-customer") {
-    const [cbSnap, rcSnap, crSnap] = await Promise.all([
+    const [cbSnap, rcSnap, crSnap, opSnap] = await Promise.all([
       serverGetDocs(
         toDate
           ? query(
@@ -232,6 +232,13 @@ async function fetchCustomerLedgerData(
             ),
         "cashReceipts:cashLedger"
       ),
+      serverGetDocs(
+        query(
+          collection(db, "customerOpenings"),
+          where("customerId", "==", customerId)
+        ),
+        "customerOpenings:cashLedger"
+      ),
     ]);
 
     const entries: RawLedgerEntry[] = [];
@@ -239,6 +246,23 @@ async function fetchCustomerLedgerData(
     let receiptPool = 0;
     let totalDiscount = 0;
     let receiptCount = 0;
+
+    for (const docSnap of opSnap.docs) {
+      const d = docSnap.data();
+      const opDate = String(d.openingDate ?? "").trim();
+      if (toDate && opDate && opDate > toDate) continue;
+      const amt = roundTwo(Number(d.amount ?? 0));
+      const billType = String(d.billType ?? "Opening").trim();
+      entries.push({
+        id: `op-${docSnap.id}`,
+        date: opDate,
+        entryNo: "OPENING",
+        particulars: `Opening Balance (${billType})`,
+        jama: 0,
+        kharchu: amt,
+        createdAtMs: extractCreatedAtMs(d.createdAt),
+      });
+    }
 
     for (const docSnap of cbSnap.docs) {
       const d = docSnap.data();
@@ -340,7 +364,7 @@ async function fetchCustomerLedgerData(
     };
   }
 
-  const [hbSnap, tcSnap, cbSnap, rcSnap] = await Promise.all([
+  const [hbSnap, tcSnap, cbSnap, rcSnap, opSnap] = await Promise.all([
     serverGetDocs(
       toDate
         ? query(
@@ -393,6 +417,13 @@ async function fetchCustomerLedgerData(
           ),
       "receipts:ledger"
     ),
+    serverGetDocs(
+      query(
+        collection(db, "customerOpenings"),
+        where("customerId", "==", customerId)
+      ),
+      "customerOpenings:ledger"
+    ),
   ]);
 
   const entries: RawLedgerEntry[] = [];
@@ -400,6 +431,23 @@ async function fetchCustomerLedgerData(
   let receiptPool = 0;
   let totalDiscount = 0;
   let receiptCount = 0;
+
+  for (const docSnap of opSnap.docs) {
+    const d = docSnap.data();
+    const opDate = String(d.openingDate ?? "").trim();
+    if (toDate && opDate && opDate > toDate) continue;
+    const amt = roundTwo(Number(d.amount ?? 0));
+    const billType = String(d.billType ?? "Opening").trim();
+    entries.push({
+      id: `op-${docSnap.id}`,
+      date: opDate,
+      entryNo: "OPENING",
+      particulars: `Opening Balance (${billType})`,
+      jama: 0,
+      kharchu: amt,
+      createdAtMs: extractCreatedAtMs(d.createdAt),
+    });
+  }
 
   for (const docSnap of hbSnap.docs) {
     const d = docSnap.data();

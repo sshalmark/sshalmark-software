@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
@@ -22,8 +29,9 @@ import {
   serverGetDocs,
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
+import { focusNextFormControl } from "@/lib/keyboardNav";
 import { getPageMetaByPath } from "@/lib/navigation";
-import { SubMenuIcon } from "@/components/Icons";
+import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { useToast } from "@/components/ToastProvider";
 
@@ -58,17 +66,6 @@ interface MasterCrudModuleProps {
   fields: MasterFieldConfig[];
 }
 
-function formatCreatedAt(ms: number): string {
-  if (!ms) return "Just now";
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(ms));
-}
-
 function extractCreatedAtMs(raw: unknown): number {
   if (raw instanceof Timestamp) return raw.toMillis();
   if (typeof raw === "number") return raw;
@@ -101,7 +98,9 @@ async function fetchFirestorePage(
 
   const [snapshot, countSnap] = await Promise.all([
     serverGetDocs(pageQuery, `${collectionName}:page`),
-    includeCount ? serverGetCount(colRef, `${collectionName}:count`) : Promise.resolve(null),
+    includeCount
+      ? serverGetCount(colRef, `${collectionName}:count`)
+      : Promise.resolve(null),
   ]);
 
   const records: MasterRecord[] = snapshot.docs.map((docSnap) => {
@@ -109,7 +108,8 @@ async function fetchFirestorePage(
     const values: Record<string, string> = {};
     for (const field of fields) {
       const rawVal = data[field.key];
-      values[field.key] = typeof rawVal === "string" ? rawVal : String(rawVal ?? "");
+      values[field.key] =
+        typeof rawVal === "string" ? rawVal : String(rawVal ?? "");
     }
     return {
       id: docSnap.id,
@@ -149,11 +149,26 @@ export function MasterCrudModule({
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupFilter, setLookupFilter] = useState("");
+
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
   >([null]);
   const isSubmittingRef = useRef(false);
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const pendingFocusFirstRef = useRef(false);
+
+  useEffect(() => {
+    firstInputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!isSaving && pendingFocusFirstRef.current) {
+      pendingFocusFirstRef.current = false;
+      firstInputRef.current?.focus();
+    }
+  }, [isSaving]);
 
   useEffect(() => {
     let active = true;
@@ -193,18 +208,38 @@ export function MasterCrudModule({
     setEditingId(null);
   };
 
+  const handleAddMode = () => {
+    resetForm();
+    setLookupOpen(false);
+    firstInputRef.current?.focus();
+  };
+
   const handleStartEdit = (record: MasterRecord) => {
     setEditingId(record.id);
     setFormValues(
       Object.fromEntries(fields.map((f) => [f.key, record.values[f.key] ?? ""]))
     );
-    toast.info(`Editing ${record.values[fields[0]?.key ?? ""] || entitySingular}.`);
-    firstInputRef.current?.focus();
+    setLookupOpen(false);
+    toast.info(
+      `Editing ${record.values[fields[0]?.key ?? ""] || entitySingular}.`
+    );
+    window.setTimeout(() => firstInputRef.current?.focus(), 0);
   };
 
   const handleCancelEdit = () => {
     resetForm();
-    toast.info("Edit cancelled.");
+    toast.info(editingId ? "Edit cancelled." : "Form cleared.");
+    firstInputRef.current?.focus();
+  };
+
+  const handleFormKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Enter") return;
+    const target = event.target as HTMLElement | null;
+    if (!target || target.tagName === "BUTTON") return;
+    const lastKey = fields[fields.length - 1]?.key;
+    if (lastKey && target.id === `field-${lastKey}`) return; // Final field submits form
+    event.preventDefault();
+    focusNextFormControl(target);
   };
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
@@ -238,7 +273,7 @@ export function MasterCrudModule({
         );
         resetForm();
         toast.success(`${entitySingular} updated successfully.`);
-        firstInputRef.current?.focus();
+        pendingFocusFirstRef.current = true;
       } else {
         const colRef = collection(db, collectionName);
         const now = Timestamp.now();
@@ -267,7 +302,7 @@ export function MasterCrudModule({
 
         resetForm();
         toast.success(`${entitySingular} saved successfully.`);
-        firstInputRef.current?.focus();
+        pendingFocusFirstRef.current = true;
       }
     } catch (err) {
       const message =
@@ -278,6 +313,32 @@ export function MasterCrudModule({
     } finally {
       isSubmittingRef.current = false;
       setIsSaving(false);
+    }
+  };
+
+  const navigateToPage = async (
+    targetPage: number,
+    cursor: QueryDocumentSnapshot<DocumentData> | Timestamp | null
+  ) => {
+    setIsLoading(true);
+    setFetchError(null);
+    try {
+      const { records } = await fetchFirestorePage(
+        collectionName,
+        fields,
+        cursor,
+        false
+      );
+      setItems(records);
+      setPageIndex(targetPage);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : `Failed to fetch ${entityPlural.toLowerCase()} from Firestore.`;
+      setFetchError(message);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -325,32 +386,6 @@ export function MasterCrudModule({
     }
   };
 
-  const navigateToPage = async (
-    targetPage: number,
-    cursor: QueryDocumentSnapshot<DocumentData> | Timestamp | null
-  ) => {
-    setIsLoading(true);
-    setFetchError(null);
-    try {
-      const { records } = await fetchFirestorePage(
-        collectionName,
-        fields,
-        cursor,
-        false
-      );
-      setItems(records);
-      setPageIndex(targetPage);
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : `Failed to fetch ${entityPlural.toLowerCase()} from Firestore.`;
-      setFetchError(message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleNextPage = () => {
     if (isLoading || items.length < PAGE_SIZE) return;
     const lastItem = items[items.length - 1];
@@ -370,6 +405,14 @@ export function MasterCrudModule({
     void navigateToPage(prevPage, cursor);
   };
 
+  const filteredModalItems = useMemo(() => {
+    const term = lookupFilter.trim().toLowerCase();
+    if (!term) return items;
+    return items.filter((row) =>
+      fields.some((f) => (row.values[f.key] ?? "").toLowerCase().includes(term))
+    );
+  }, [fields, items, lookupFilter]);
+
   const totalItems = totalCount ?? items.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
   const hasNextPage =
@@ -382,324 +425,287 @@ export function MasterCrudModule({
   const rangeStart = totalItems === 0 ? 0 : startSerial + 1;
   const rangeEnd = startSerial + items.length;
 
+  const titleBarLabel = (meta?.item.label || `${entitySingular} Master`).toUpperCase();
+
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa]">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-          <Link
-            href="/"
-            className="text-[#6b7280] transition-colors hover:text-[#171717]"
-          >
-            Overview
-          </Link>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">
-            {meta?.category.label ?? "Masters"}
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+      {/* Top Copper Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            {titleBarLabel}
           </span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="truncate font-medium text-[#171717]">
-            {meta?.item.label ?? `${entitySingular} Master`}
+          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
+            Total: {totalCount === null ? "..." : totalCount}
           </span>
+          {editingId ? (
+            <span className="rounded border border-[#fef08a]/60 bg-[#fef08a]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#fef9c3]">
+              Editing {entitySingular}
+            </span>
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            <span className="text-[#8b8d94]">Total {entityPlural}:</span>
-            <span className="font-medium text-[#171717]">
-              {totalCount === null ? "..." : totalCount}
-            </span>
-          </span>
-          <span className="hidden items-center gap-1.5 rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11.5px] font-medium text-[#047857] sm:inline-flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#18a957]" />
-            Latest {PAGE_SIZE} / page
-          </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={handleAddMode}
+            className={`inline-flex h-6.5 cursor-pointer items-center rounded border px-3 text-[11.5px] font-medium transition-colors ${
+              !editingId && !lookupOpen
+                ? "border-[#7dd3fc] bg-white text-[#1e293b] shadow-2xs"
+                : "border-white/30 bg-white/15 text-white hover:bg-white/25"
+            }`}
+          >
+            Add
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => setLookupOpen(true)}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+          >
+            Modify
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => {
+              if (editingId) {
+                const current = items.find((r) => r.id === editingId);
+                if (current) {
+                  setDeleteTarget(current);
+                  return;
+                }
+              }
+              setLookupOpen(true);
+            }}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+          >
+            Delete
+          </button>
+          <Link
+            href="/"
+            className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+          >
+            Exit
+          </Link>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5">
-        {/* Entry Form Card */}
-        <section className="rounded-lg border border-[#e6e8eb] bg-white">
-          <div className="flex flex-col gap-2 border-b border-[#f0f1f3] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                <SubMenuIcon
-                  name={meta?.item.icon ?? "package"}
-                  className="h-3.5 w-3.5"
+      {/* Centered Single-Viewport Card */}
+      <div className="flex flex-1 items-center justify-center overflow-y-auto p-4 lg:overflow-hidden">
+        <form
+          onSubmit={handleSave}
+          onKeyDown={handleFormKeyDown}
+          className="w-full max-w-[440px] border border-[#71717a] bg-white shadow-xs"
+        >
+          <div className="space-y-4 px-6 py-7">
+            {fields.map((field, idx) => (
+              <div
+                key={field.key}
+                className="grid grid-cols-[105px_1fr] items-center gap-3"
+              >
+                <label
+                  htmlFor={`field-${field.key}`}
+                  className="text-[12px] font-normal text-[#18181b]"
+                >
+                  {field.label}
+                </label>
+                <input
+                  ref={idx === 0 ? firstInputRef : undefined}
+                  id={`field-${field.key}`}
+                  type="text"
+                  maxLength={field.maxLength ?? 120}
+                  value={formValues[field.key] ?? ""}
+                  onChange={(e) => handleInputChange(field.key, e.target.value)}
+                  disabled={isSaving}
+                  className="h-7 w-full border border-[#71717a] bg-white px-2.5 text-[12px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
                 />
+              </div>
+            ))}
+          </div>
+
+          {/* Sky-Blue Footer Bar */}
+          <div className="flex items-center justify-end gap-2 border-t border-[#71717a] bg-[#8fd3f4] px-4 py-2.5">
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSaving ? "Saving..." : editingId ? "Update" : "Save"}
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelEdit}
+              disabled={isSaving}
+              className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Modify / Delete Paginated Modal (limit 24 + count) */}
+      {lookupOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${entityPlural} Directory`}
+        >
+          <div className="flex max-h-[85vh] w-full max-w-[780px] flex-col border border-[#52525b] bg-white shadow-xl">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
+              <div className="flex items-center gap-2.5">
+                <span className="text-[12.5px] font-medium uppercase">
+                  {entityPlural} List — Modify / Delete
+                </span>
+                <span className="rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px]">
+                  Total: {totalCount === null ? "..." : totalCount} · Latest{" "}
+                  {PAGE_SIZE}/page
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLookupOpen(false)}
+                aria-label={`Close ${entityPlural.toLowerCase()} list`}
+                className="inline-flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e4e7] bg-[#fafafa] px-3.5 py-2">
+              <input
+                type="text"
+                value={lookupFilter}
+                onChange={(e) => setLookupFilter(e.target.value)}
+                placeholder={`Filter current page of ${entityPlural.toLowerCase()}...`}
+                className="h-7 w-full max-w-[300px] rounded border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
+              />
+              <span className="text-[11px] text-[#52525b]">
+                Showing {rangeStart}-{rangeEnd} of {totalItems}
               </span>
-              <div>
-                <h1 className="text-[14px] font-medium text-[#171717]">
-                  {meta?.item.label ?? `${entitySingular} Master`}
-                </h1>
-                <p className="text-[11.5px] font-normal text-[#6b7280]">
-                  {editingId
-                    ? `Editing selected ${entitySingular.toLowerCase()}. Click Update to apply changes.`
-                    : `Add a new ${entitySingular.toLowerCase()} record below. Saved items are added directly to the list.`}
-                </p>
+            </div>
+
+            {fetchError ? (
+              <div className="mx-3.5 mt-2 rounded border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[11.5px] text-[#b91c1c]">
+                {fetchError}
+              </div>
+            ) : null}
+
+            <div className="flex-1 overflow-auto bg-[#e5e7eb]">
+              <table className="w-full min-w-[480px] border-collapse bg-white text-left">
+                <thead className="sticky top-0 z-10 bg-[#89c9e8] text-[11px] font-medium text-[#0f172a]">
+                  <tr>
+                    <th className="w-12 border-r border-b border-[#64748b] px-2 py-1.5 text-center">
+                      SNo
+                    </th>
+                    {fields.map((field) => (
+                      <th
+                        key={field.key}
+                        className="border-r border-b border-[#64748b] px-2.5 py-1.5"
+                      >
+                        {field.label}
+                      </th>
+                    ))}
+                    <th className="w-24 border-b border-[#64748b] px-2 py-1.5 text-center">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="text-[11.5px] text-[#18181b]">
+                  {isLoading ? (
+                    <tr>
+                      <td
+                        colSpan={fields.length + 2}
+                        className="py-10 text-center text-[#6b7280]"
+                      >
+                        Loading {entityPlural.toLowerCase()}...
+                      </td>
+                    </tr>
+                  ) : filteredModalItems.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={fields.length + 2}
+                        className="py-10 text-center text-[#6b7280]"
+                      >
+                        No {entityPlural.toLowerCase()} found.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredModalItems.map((row, idx) => (
+                      <tr
+                        key={row.id}
+                        className="border-b border-[#e4e4e7] hover:bg-[#fefce8]"
+                      >
+                        <td className="border-r border-[#e4e4e7] px-2 py-1 text-center text-[#52525b]">
+                          {startSerial + idx + 1}
+                        </td>
+                        {fields.map((field, fIdx) => (
+                          <td
+                            key={field.key}
+                            className={`border-r border-[#e4e4e7] px-2.5 py-1 ${
+                              fIdx === 0 ? "font-medium" : "tabular-nums"
+                            }`}
+                          >
+                            {row.values[field.key] || "—"}
+                          </td>
+                        ))}
+                        <td className="px-2 py-1">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <EditActionButton
+                              label={`Edit ${row.values[fields[0]?.key ?? ""] || entitySingular}`}
+                              onClick={() => handleStartEdit(row)}
+                            />
+                            <DeleteActionButton
+                              label={`Delete ${row.values[fields[0]?.key ?? ""] || entitySingular}`}
+                              onClick={() => setDeleteTarget(row)}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between border-t border-[#d4d4d8] bg-[#fafafa] px-3.5 py-2 text-[11.5px]">
+              <span className="text-[#52525b]">
+                Page {pageIndex + 1} of {totalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePrevPage}
+                  disabled={!hasPrevPage}
+                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#d4d4d8] bg-white px-3 text-[#18181b] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextPage}
+                  disabled={!hasNextPage}
+                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#d4d4d8] bg-white px-3 text-[#18181b] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Next
+                </button>
               </div>
             </div>
           </div>
-
-          <form
-            onSubmit={handleSave}
-            className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-end"
-          >
-            <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:max-w-2xl">
-              {fields.map((field, idx) => (
-                <div key={field.key} className="flex flex-col gap-1">
-                  <label
-                    htmlFor={`field-${field.key}`}
-                    className="text-[11.5px] font-medium text-[#52525b]"
-                  >
-                    {field.label}
-                  </label>
-                  <input
-                    ref={idx === 0 ? firstInputRef : undefined}
-                    id={`field-${field.key}`}
-                    name={field.key}
-                    type="text"
-                    value={formValues[field.key] ?? ""}
-                    onChange={(e) => handleInputChange(field.key, e.target.value)}
-                    placeholder={field.placeholder}
-                    maxLength={field.maxLength}
-                    disabled={isSaving}
-                    className="h-8 w-full rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-normal text-[#171717] placeholder:text-[#9ca3af] transition-colors focus:border-[#18a957] focus:outline-none disabled:bg-[#fafafa]"
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                disabled={isSaving}
-                className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {isSaving
-                  ? editingId
-                    ? "Updating..."
-                    : "Saving..."
-                  : editingId
-                    ? "Update"
-                    : "Save"}
-              </button>
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={handleCancelEdit}
-                  disabled={isSaving}
-                  className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12.5px] font-normal text-[#3f3f46] transition-colors hover:bg-[#f4f4f5]"
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-          </form>
-        </section>
-
-        {/* Data Table Card */}
-        <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
-          <div className="flex items-center justify-between border-b border-[#e6e8eb] bg-white px-4 py-2.5">
-            <div className="flex items-center gap-2 text-[12.5px]">
-              <span className="font-medium text-[#171717]">
-                {entityPlural} List
-              </span>
-              <span className="rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[11px] font-normal text-[#52525b]">
-                {totalCount === null ? "Counting..." : `${totalCount} total`}
-              </span>
-            </div>
-
-            <span className="text-[11.5px] font-normal text-[#8b8d94]">
-              Limit {PAGE_SIZE} per page
-            </span>
-          </div>
-
-          {fetchError && (
-            <div className="border-b border-red-200 bg-red-50 px-4 py-2.5 text-[12.5px] text-red-700">
-              {fetchError}
-            </div>
-          )}
-
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                  <th className="w-12 px-4 py-2 text-[11.5px] font-medium text-[#8b8d94]">
-                    #
-                  </th>
-                  {fields.map((field) => (
-                    <th
-                      key={field.key}
-                      className="border-l border-[#f0f1f3] px-3.5 py-2 text-[12px] font-medium text-[#27272a]"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <span>{field.label}</span>
-                        <span className="text-[11px] font-normal text-[#9ca3af]">
-                          {field.typeTag}
-                        </span>
-                      </span>
-                    </th>
-                  ))}
-                  <th className="border-l border-[#f0f1f3] px-3.5 py-2 text-[12px] font-medium text-[#27272a]">
-                    <span className="flex items-center gap-1.5">
-                      <span>Created</span>
-                      <span className="text-[11px] font-normal text-[#9ca3af]">
-                        timestamp
-                      </span>
-                    </span>
-                  </th>
-                  <th className="w-24 border-l border-[#f0f1f3] px-3.5 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                    Action
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {isLoading ? (
-                  Array.from({ length: 6 }).map((_, idx) => (
-                    <tr
-                      key={`skeleton-${idx}`}
-                      className="border-b border-[#f0f1f3] last:border-b-0"
-                    >
-                      <td className="px-4 py-2.5 text-[12px] text-[#a1a1aa]">
-                        {startSerial + idx + 1}
-                      </td>
-                      {fields.map((field) => (
-                        <td
-                          key={`skeleton-${idx}-${field.key}`}
-                          className="border-l border-[#f4f4f6] px-3.5 py-2.5"
-                        >
-                          <div className="h-3.5 w-32 rounded bg-[#f4f4f5]" />
-                        </td>
-                      ))}
-                      <td className="border-l border-[#f4f4f6] px-3.5 py-2.5">
-                        <div className="h-3.5 w-28 rounded bg-[#f4f4f5]" />
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3.5 py-2.5">
-                        <div className="ml-auto h-6 w-16 rounded bg-[#f4f4f5]" />
-                      </td>
-                    </tr>
-                  ))
-                ) : items.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={fields.length + 3}
-                      className="px-4 py-10 text-center text-[12.5px] font-normal text-[#8b8d94]"
-                    >
-                      No {entityPlural.toLowerCase()} saved yet. Use the form above to add the first {entitySingular.toLowerCase()}.
-                    </td>
-                  </tr>
-                ) : (
-                  items.map((record, idx) => (
-                    <tr
-                      key={record.id}
-                      className={`border-b border-[#f0f1f3] transition-colors last:border-b-0 ${
-                        editingId === record.id
-                          ? "bg-[#eff6ff]/60"
-                          : "hover:bg-[#fafafa]"
-                      }`}
-                    >
-                      <td className="px-4 py-2.5 text-[12px] font-normal text-[#8b8d94]">
-                        {startSerial + idx + 1}
-                      </td>
-                      {fields.map((field, fieldIdx) => (
-                        <td
-                          key={`${record.id}-${field.key}`}
-                          className={`border-l border-[#f4f4f6] px-3.5 py-2.5 text-[12.5px] ${
-                            fieldIdx === 0
-                              ? "font-medium text-[#171717]"
-                              : "font-normal text-[#3f3f46]"
-                          }`}
-                        >
-                          {record.values[field.key] || "—"}
-                        </td>
-                      ))}
-                      <td className="border-l border-[#f4f4f6] px-3.5 py-2.5 text-[12px] font-normal text-[#6b7280]">
-                        {formatCreatedAt(record.createdAtMs)}
-                      </td>
-                      <td className="border-l border-[#f4f4f6] px-3.5 py-2">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <EditActionButton
-                            onClick={() => handleStartEdit(record)}
-                            label={`Edit ${record.values[fields[0]?.key ?? ""] || entitySingular}`}
-                          />
-                          <DeleteActionButton
-                            onClick={() => setDeleteTarget(record)}
-                            label={`Delete ${record.values[fields[0]?.key ?? ""] || entitySingular}`}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pagination Footer */}
-          <div className="flex flex-col gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-[12px] font-normal text-[#6b7280]">
-              {totalCount === null ? (
-                <span>Loading count...</span>
-              ) : totalItems === 0 ? (
-                <span>Showing 0 of 0 {entityPlural.toLowerCase()}</span>
-              ) : (
-                <span>
-                  Showing{" "}
-                  <span className="font-medium text-[#171717]">
-                    {rangeStart}–{rangeEnd}
-                  </span>{" "}
-                  of{" "}
-                  <span className="font-medium text-[#171717]">
-                    {totalItems}
-                  </span>{" "}
-                  {entityPlural.toLowerCase()}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="mr-1 text-[12px] font-normal text-[#6b7280]">
-                Page{" "}
-                <span className="font-medium text-[#171717]">
-                  {pageIndex + 1}
-                </span>{" "}
-                of{" "}
-                <span className="font-medium text-[#171717]">
-                  {totalPages}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={handlePrevPage}
-                disabled={!hasPrevPage}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] font-normal text-[#27272a] transition-colors hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                onClick={handleNextPage}
-                disabled={!hasNextPage}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] font-normal text-[#27272a] transition-colors hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        </section>
-      </main>
+        </div>
+      ) : null}
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
         title={`Delete ${entitySingular}`}
-        description={`Are you sure you want to delete "${
-          deleteTarget?.values[fields[0]?.key ?? ""] ?? entitySingular
-        }"? This action cannot be undone.`}
+        description={`Are you sure you want to delete "${deleteTarget?.values[fields[0]?.key ?? ""] ?? ""}"? This action cannot be undone.`}
         isDeleting={isDeleting}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => {
+          if (!isDeleting) setDeleteTarget(null);
+        }}
         onConfirm={() => void handleConfirmDelete()}
       />
     </div>
