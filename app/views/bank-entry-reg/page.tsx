@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonPage } from "@/components/ComingSoonPage";
+import { BankEntryRegisterModule } from "@/components/BankEntryRegisterModule";
 
 export const metadata: Metadata = {
   title: "Bank Entry Reg.",
 };
 
 export default function BankEntryRegPage() {
-  return <ComingSoonPage path="/views/bank-entry-reg" />;
+  return <BankEntryRegisterModule />;
 }
