@@ -141,6 +141,7 @@ interface CustomDatePickerProps {
   showTime?: boolean;
   minYear?: number;
   maxYear?: number;
+  compact?: boolean;
   className?: string;
 }
 
@@ -154,6 +155,7 @@ export function CustomDatePicker({
   showTime = false,
   minYear = 1970,
   maxYear = 2050,
+  compact = false,
   className = "",
 }: CustomDatePickerProps) {
   const parsed = useMemo(() => parseDateValue(value), [value]);
@@ -389,7 +391,9 @@ export function CustomDatePicker({
           }
         }}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-white px-2.5 text-left text-[12.5px] font-normal transition-colors focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#9ca3af] ${
+        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-white text-left font-normal transition-colors focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#9ca3af] ${
+          compact ? "h-7 px-2 text-[12px]" : "h-8 px-2.5 text-[12.5px]"
+        } ${
           isOpen
             ? "border-[#18a957] ring-1 ring-[#18a957]/20"
             : "border-[#d4d4d8] hover:border-[#a1a1aa] focus:border-[#18a957]"

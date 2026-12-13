@@ -30,7 +30,6 @@ import {
   type AllBusinessSettings,
   type HallmarkBillModuleSettings,
 } from "@/lib/settings";
-import { SubMenuIcon } from "@/components/Icons";
 import { DeleteActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -685,899 +684,956 @@ export function HallmarkingBillModule() {
     focusNextFormControl(target);
   };
 
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefreshInvoice = async () => {
+    setIsRefreshing(true);
+    try {
+      const [latestBillSnap, bizSettings, modSettings] = await Promise.all([
+        serverGetDocs(
+          query(
+            collection(db, "hallmarkingBills"),
+            orderBy("createdAt", "desc"),
+            limit(1)
+          ),
+          "hallmarkingBills:refreshSeq"
+        ),
+        fetchBusinessSettings(),
+        fetchModuleSettings(),
+      ]);
+
+      setSettings(bizSettings);
+      setModuleRates(modSettings.hallmarkBill);
+
+      const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
+      let nextSeq = 1;
+      if (!latestBillSnap.empty) {
+        if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+          nextSeq = latestSeqRaw + 1;
+        } else {
+          const countSnap = await serverGetCount(
+            collection(db, "hallmarkingBills"),
+            "hallmarkingBills:countRefresh"
+          );
+          nextSeq = countSnap.data().count + 1;
+        }
+      }
+
+      setSelectedCity("");
+      setSelectedPartyId("");
+      setPartyName("");
+      setAddress("");
+      setBisLicensee("");
+      setMobileNo("");
+      setStateName("");
+      setGstin("");
+      setPartyCode("");
+      setStationType("Local");
+      setBillSequence(nextSeq);
+      setBillDate(getTodayIso());
+      setItemDraft({
+        ...INITIAL_ITEM_DRAFT,
+        rate: modSettings.hallmarkBill.rate.toFixed(2),
+      });
+      setBillItems([]);
+      setGstEnabled(true);
+      setCustomInWords(null);
+      setNarration("");
+      setPrintOption("with_ref_pcs");
+      setPrintPdf(false);
+
+      toast.info(`Invoice refreshed — Bill No: ${formatBillNo(nextSeq)}`);
+      requestAnimationFrame(() => firstFieldRef.current?.focus());
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to refresh invoice."
+      );
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   const billNoDisplay = formatBillNo(billSequence);
 
   return (
     <>
-      <div className="flex flex-1 flex-col bg-[#fafafa] print:hidden">
-        {/* Secondary Toolbar */}
-        <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-            <Link
-              href="/"
-              className="text-[#6b7280] transition-colors hover:text-[#171717]"
-            >
-              Overview
-            </Link>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="text-[#6b7280]">Transactions</span>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="truncate font-medium text-[#171717]">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSaveBill(false);
+        }}
+        onKeyDown={handleFormKeyDown}
+        className="flex flex-1 flex-col bg-[#e9eaec] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:hidden"
+      >
+        {/* Top ERP Window Title Bar (Terracotta-Gold Gradient matching Tax Invoice UI) */}
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+              TAX INVOICE
+            </span>
+            <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
               Hallmarking Bill
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-              Bill No:{" "}
-              <span className="font-medium text-[#171717]">
-                {billNoDisplay}
-              </span>
-            </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isRefreshing || isSaving}
+              onClick={() => void handleRefreshInvoice()}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-2.5 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#fff7ed] disabled:opacity-60"
+            >
+              {isRefreshing ? "Refreshing..." : "Refresh Invoice"}
+            </button>
+            <Link
+              href="/views/hallmarking-bill-reg"
+              className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
+            >
+              Register
+            </Link>
             <Link
               href="/utilities/settings"
-              className="hidden rounded-md border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] text-[#52525b] transition-colors hover:border-[#d4d4d8] hover:text-[#171717] sm:inline-flex"
+              className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
             >
               Settings
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-2.5 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+            >
+              Exit
             </Link>
           </div>
         </div>
 
-        {/* Main Workspace Form */}
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSaveBill(false);
-            }}
-            onKeyDown={handleFormKeyDown}
-            className="space-y-4"
-          >
-            {/* Top Grid: 1. Customer / Party Details + 2. Invoice Details */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-              {/* 1. Customer / Party Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white lg:col-span-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                      <SubMenuIcon name="users" className="h-3.5 w-3.5" />
-                    </span>
-                    <h1 className="text-[13.5px] font-medium text-[#171717]">
-                      1. Customer / Party Details
-                    </h1>
-                  </div>
+        {/* 1. Customer / Party Details + 2. Invoice Details */}
+        <section className="shrink-0 border-b border-[#cbd5e1] bg-[#f7f7f8] px-3 py-2">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+            {/* Left: Party Fields (compact 2-column inline labels matching ERP layout) */}
+            <div className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-12 lg:col-span-8">
+              {/* Row 1: CITY + New Button */}
+              <div className="flex items-center gap-2 sm:col-span-12">
+                <label
+                  htmlFor="hb-city"
+                  className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  CITY
+                </label>
+                <div className="min-w-0 flex-1 max-w-[380px]">
+                  <SearchableSelect
+                    id="hb-city"
+                    ariaLabel="City"
+                    triggerRef={firstFieldRef}
+                    value={selectedCity}
+                    onChange={setSelectedCity}
+                    options={cities}
+                    placeholder={isLoading ? "Loading..." : "Select City"}
+                    searchPlaceholder="Search city..."
+                    allowClear
+                    compact
+                    disabled={isSaving}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNewPartyOpen(true)}
+                  disabled={isSaving}
+                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#b4b8bf] bg-[#e9eaed] px-3 text-[11.5px] font-medium text-[#171717] transition-colors hover:border-[#18a957] hover:bg-[#ecfdf5] hover:text-[#047857]"
+                >
+                  New
+                </button>
+              </div>
 
-                  {/* Local / Out Station indicator */}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setStationType((prev) =>
-                        prev === "Local" ? "Out Station" : "Local"
-                      )
+              {/* Row 2: PARTY NAME */}
+              <div className="flex items-center gap-2 sm:col-span-12">
+                <label
+                  htmlFor="hb-party"
+                  className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  PARTY NAME <span className="text-[#dc2626]">*</span>
+                </label>
+                <div className="min-w-0 flex-1 max-w-[440px]">
+                  <SearchableSelect
+                    id="hb-party"
+                    ariaLabel="Party Name"
+                    value={selectedPartyId}
+                    onChange={handlePartyChange}
+                    options={partyOptions}
+                    placeholder={
+                      isLoading ? "Loading customers..." : "Select Party Name"
                     }
-                    title="Click to toggle Local / Out Station"
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[11.5px] font-medium ${
-                      stationType === "Local"
-                        ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                        : "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        stationType === "Local"
-                          ? "bg-[#18a957]"
-                          : "bg-[#d97706]"
-                      }`}
-                    />
-                    <span>{stationType}</span>
-                  </button>
+                    searchPlaceholder="Search customer name..."
+                    emptyMessage="No customers found"
+                    allowClear
+                    compact
+                    disabled={isSaving}
+                  />
                 </div>
+              </div>
 
-                <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {/* City Dropdown */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-city"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      City
-                    </label>
-                    <SearchableSelect
-                      id="hb-city"
-                      ariaLabel="City"
-                      triggerRef={firstFieldRef}
-                      value={selectedCity}
-                      onChange={setSelectedCity}
-                      options={cities}
-                      placeholder={isLoading ? "Loading..." : "Select City"}
-                      searchPlaceholder="Search city..."
-                      allowClear
-                      disabled={isSaving}
-                    />
-                  </div>
+              {/* Row 3: ADDRESS */}
+              <div className="flex items-center gap-2 sm:col-span-12">
+                <label
+                  htmlFor="hb-address"
+                  className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  ADDRESS
+                </label>
+                <input
+                  id="hb-address"
+                  type="text"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Party address"
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 max-w-[440px] rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
 
-                  {/* Party Name Dropdown + New button */}
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <div className="flex items-center justify-between">
-                      <label
-                        htmlFor="hb-party"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        Party Name <span className="text-[#dc2626]">*</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setNewPartyOpen(true)}
-                        disabled={isSaving}
-                        className="cursor-pointer rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[10.5px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5]"
-                      >
-                        + New
-                      </button>
-                    </div>
-                    <SearchableSelect
-                      id="hb-party"
-                      ariaLabel="Party Name"
-                      value={selectedPartyId}
-                      onChange={handlePartyChange}
-                      options={partyOptions}
-                      placeholder={
-                        isLoading ? "Loading customers..." : "Select Party Name"
-                      }
-                      searchPlaceholder="Search customer name..."
-                      emptyMessage="No customers found"
-                      allowClear
-                      disabled={isSaving}
-                    />
-                  </div>
+              {/* Row 4: BIS LICENSEE */}
+              <div className="flex items-center gap-2 sm:col-span-12">
+                <label
+                  htmlFor="hb-bis"
+                  className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  BIS LICENSEE
+                </label>
+                <input
+                  id="hb-bis"
+                  type="text"
+                  value={bisLicensee}
+                  onChange={(e) => setBisLicensee(e.target.value)}
+                  placeholder="BIS Licensee No."
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 max-w-[440px] rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
 
-                  {/* Code */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-code"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Code
-                    </label>
-                    <input
-                      id="hb-code"
-                      type="text"
-                      value={partyCode}
-                      onChange={(e) => setPartyCode(e.target.value)}
-                      placeholder="Party code"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
+              {/* Row 5: MOBILE NO + GSTIN */}
+              <div className="flex items-center gap-2 sm:col-span-6">
+                <label
+                  htmlFor="hb-mobile"
+                  className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  MOBILE NO
+                </label>
+                <input
+                  id="hb-mobile"
+                  type="text"
+                  value={mobileNo}
+                  onChange={(e) => setMobileNo(e.target.value)}
+                  placeholder="Mobile number"
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
 
-                  {/* Address */}
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <label
-                      htmlFor="hb-address"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Address
-                    </label>
-                    <input
-                      id="hb-address"
-                      type="text"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Party address"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
+              <div className="flex items-center gap-2 sm:col-span-6">
+                <label
+                  htmlFor="hb-gstin"
+                  className="w-14 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  GSTIN
+                </label>
+                <input
+                  id="hb-gstin"
+                  type="text"
+                  value={gstin}
+                  onChange={(e) => setGstin(e.target.value)}
+                  placeholder="Party GSTIN"
+                  maxLength={15}
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
 
-                  {/* BIS Licensee */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-bis"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      BIS Licensee
-                    </label>
-                    <input
-                      id="hb-bis"
-                      type="text"
-                      value={bisLicensee}
-                      onChange={(e) => setBisLicensee(e.target.value)}
-                      placeholder="BIS Licensee No."
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
+              {/* Row 6: STATE + CODE + LOCAL / OUT STATION */}
+              <div className="flex items-center gap-2 sm:col-span-6">
+                <label
+                  htmlFor="hb-state"
+                  className="w-24 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  STATE
+                </label>
+                <input
+                  id="hb-state"
+                  type="text"
+                  value={stateName}
+                  onChange={(e) => setStateName(e.target.value)}
+                  placeholder="State"
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
 
-                  {/* Mobile No */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-mobile"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Mobile No
-                    </label>
-                    <input
-                      id="hb-mobile"
-                      type="text"
-                      value={mobileNo}
-                      onChange={(e) => setMobileNo(e.target.value)}
-                      placeholder="Mobile number"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
+              <div className="flex items-center gap-2 sm:col-span-6">
+                <label
+                  htmlFor="hb-code"
+                  className="w-14 shrink-0 text-[11px] font-medium uppercase tracking-[0.02em] text-[#7c2378]"
+                >
+                  CODE
+                </label>
+                <input
+                  id="hb-code"
+                  type="text"
+                  value={partyCode}
+                  onChange={(e) => setPartyCode(e.target.value)}
+                  placeholder="Code"
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStationType((prev) =>
+                      prev === "Local" ? "Out Station" : "Local"
+                    )
+                  }
+                  title="Click to toggle Local / Out Station"
+                  className={`inline-flex h-6.5 shrink-0 cursor-pointer items-center gap-1 rounded border px-2 text-[11px] font-medium uppercase transition-colors ${
+                    stationType === "Local"
+                      ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                      : "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                  }`}
+                >
+                  <span>{stationType}</span>
+                </button>
+              </div>
+            </div>
 
-                  {/* State */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-state"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      State
-                    </label>
-                    <input
-                      id="hb-state"
-                      type="text"
-                      value={stateName}
-                      onChange={(e) => setStateName(e.target.value)}
-                      placeholder="State"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  {/* GSTIN */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-gstin"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      GSTIN
-                    </label>
-                    <input
-                      id="hb-gstin"
-                      type="text"
-                      value={gstin}
-                      onChange={(e) => setGstin(e.target.value)}
-                      placeholder="Party GSTIN"
-                      maxLength={15}
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 2. Invoice Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
-                  <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                    <SubMenuIcon name="fileText" className="h-3.5 w-3.5" />
+            {/* Right: Bill No, Date & Compact Rate/GST Strip */}
+            <div className="flex flex-col justify-between gap-2 border-t border-[#e2e8f0] pt-2 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="flex w-20 shrink-0 items-center gap-1 text-[11.5px] font-medium uppercase text-[#171717]">
+                    <span className="text-[10px] text-[#dc2626]">&#9654;</span>
+                    <span>BILL NO</span>
                   </span>
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    2. Invoice Details
-                  </h2>
+                  <div className="flex h-7 flex-1 items-center justify-center rounded-sm border border-[#94a3b8] bg-white px-3 text-[14px] font-medium tracking-[0.02em] text-[#171717]">
+                    {billNoDisplay}
+                  </div>
                 </div>
 
-                <div className="space-y-3 p-4">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11.5px] font-medium text-[#52525b]">
-                      Bill No
-                    </span>
-                    <div className="flex h-8 items-center rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 text-[12.5px] font-medium text-[#171717]">
-                      {billNoDisplay}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="hb-date"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Date
-                    </label>
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="hb-date"
+                    className="flex w-20 shrink-0 items-center gap-1 text-[11.5px] font-medium uppercase text-[#171717]"
+                  >
+                    <span className="text-[10px] text-[#dc2626]">&#9654;</span>
+                    <span>DATE</span>
+                  </label>
+                  <div className="flex-1">
                     <CustomDatePicker
                       id="hb-date"
                       ariaLabel="Invoice Date"
                       value={billDate}
                       onChange={setBillDate}
                       placeholder="Select date"
+                      compact
                       disabled={isSaving}
                     />
                   </div>
                 </div>
-              </section>
-            </div>
+              </div>
 
-            {/* 3. Product / Item Details + 4. Product Details Grid */}
-            <section className="rounded-lg border border-[#e6e8eb] bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                    <SubMenuIcon name="package" className="h-3.5 w-3.5" />
+              {/* Quick Info Strip inside top-right dead space */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-[#d8dee6] bg-white px-2.5 py-1.5 text-[11px] text-[#475569]">
+                <span>
+                  Rate:{" "}
+                  <span className="font-medium text-[#171717]">
+                    ₹{moduleRates.rate.toFixed(2)}
+                  </span>{" "}
+                  · C2:{" "}
+                  <span className="font-medium text-[#047857]">
+                    ₹{moduleRates.c2Rate.toFixed(2)}
                   </span>
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    3. Product / Item Details &amp; 4. Product Details Grid
-                  </h2>
-                </div>
+                </span>
+                <span className="text-[#64748b]">
+                  {gstEnabled
+                    ? stationType === "Local"
+                      ? `CGST ${settings.gst.cgstPercent}% + SGST ${settings.gst.sgstPercent}%`
+                      : `IGST ${settings.gst.igstPercent}%`
+                    : "GST Off"}
+                </span>
               </div>
-
-              {/* Item Entry Bar */}
-              <div
-                ref={itemEntrySectionRef}
-                className="grid grid-cols-2 gap-2.5 border-b border-[#e6e8eb] bg-[#fafafa] p-4 sm:grid-cols-4 lg:grid-cols-10"
-              >
-                <div className="col-span-2 flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-prod"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Product Name
-                  </label>
-                  <SearchableSelect
-                    id="hb-prod"
-                    ariaLabel="Product Name"
-                    triggerRef={productSelectRef}
-                    value={itemDraft.productId}
-                    onChange={handleProductSelect}
-                    options={productOptions}
-                    placeholder="Select Product"
-                    searchPlaceholder="Search product..."
-                    emptyMessage="No products found"
-                    allowClear
-                    disabled={isSaving}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-req"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Request No
-                  </label>
-                  <input
-                    id="hb-req"
-                    type="text"
-                    value={itemDraft.requestNo}
-                    onChange={(e) =>
-                      setItemDraft((p) => ({ ...p, requestNo: e.target.value }))
-                    }
-                    placeholder="Req no"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-wt"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Rec Weight
-                  </label>
-                  <NumberInput
-                    id="hb-wt"
-                    maxDecimals={3}
-                    value={itemDraft.recWeight}
-                    onValueChange={(val) =>
-                      setItemDraft((p) => ({ ...p, recWeight: val }))
-                    }
-                    placeholder="Weight"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-pcs"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Rec Pieces
-                  </label>
-                  <NumberInput
-                    id="hb-pcs"
-                    allowDecimal={false}
-                    value={itemDraft.recPieces}
-                    onValueChange={(val) =>
-                      updateItemNumberAndAmount({ recPieces: val })
-                    }
-                    placeholder="Pieces"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-rej"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Rejected Pcs
-                  </label>
-                  <NumberInput
-                    id="hb-rej"
-                    allowDecimal={false}
-                    value={itemDraft.rejectedPcs}
-                    onValueChange={(val) =>
-                      updateItemNumberAndAmount({ rejectedPcs: val })
-                    }
-                    placeholder="Rejected"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-rate"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Rate (Auto)
-                  </label>
-                  <input
-                    id="hb-rate"
-                    type="text"
-                    value={itemDraft.rate}
-                    readOnly
-                    disabled
-                    tabIndex={-1}
-                    placeholder="0.00"
-                    className="h-8 cursor-not-allowed rounded-md border border-[#e4e4e7] bg-[#f4f4f5] px-2 text-[12px] font-medium text-[#52525b] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-amt"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    Amount
-                  </label>
-                  <NumberInput
-                    id="hb-amt"
-                    maxDecimals={2}
-                    value={itemDraft.amount}
-                    onValueChange={(val) =>
-                      setItemDraft((p) => ({ ...p, amount: val }))
-                    }
-                    placeholder="Amount"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="hb-hsn"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    HSN Code
-                  </label>
-                  <input
-                    id="hb-hsn"
-                    type="text"
-                    value={itemDraft.hsnCode}
-                    onChange={(e) =>
-                      setItemDraft((p) => ({ ...p, hsnCode: e.target.value }))
-                    }
-                    placeholder="HSN"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex items-end gap-2">
-                  <label className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#27272a]">
-                    <input
-                      id="hb-c2"
-                      type="checkbox"
-                      checked={itemDraft.c2}
-                      onChange={(e) =>
-                        updateItemNumberAndAmount({ c2: e.target.checked })
-                      }
-                      disabled={isSaving}
-                      className="h-3.5 w-3.5 accent-[#18a957]"
-                    />
-                    <span>C2</span>
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={handleAddItem}
-                    disabled={isSaving}
-                    className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-3 text-[12px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
-                  >
-                    + Add
-                  </button>
-                </div>
-              </div>
-
-              {/* Product Details Grid */}
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[820px] border-collapse text-left">
-                  <thead>
-                    <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                      <th className="w-12 px-3 py-2 text-[11.5px] font-medium text-[#8b8d94]">
-                        S.No
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                        Product Name
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                        Request No
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                        Received Wt
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                        Received Pcs
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                        Rejected Pcs
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                        Rate
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                        Amount
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                        HSN Code
-                      </th>
-                      <th className="w-14 border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                        Del
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {billItems.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={10}
-                          className="px-4 py-8 text-center text-[12.5px] text-[#8b8d94]"
-                        >
-                          No items added yet. Select a product above and press Enter on C2 (or click + Add) to add items.
-                        </td>
-                      </tr>
-                    ) : (
-                      billItems.map((row, idx) => (
-                        <tr
-                          key={row.id}
-                          className="border-b border-[#f0f1f3] last:border-b-0 hover:bg-[#fafafa]"
-                        >
-                          <td className="px-3 py-2 text-[12px] text-[#8b8d94]">
-                            {idx + 1}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12.5px] font-medium text-[#171717]">
-                            {row.productName}
-                            {row.c2 && (
-                              <span className="ml-1.5 rounded border border-[#bbf7d0] bg-[#ecfdf5] px-1.5 py-0.5 text-[10px] font-medium text-[#047857]">
-                                C2
-                              </span>
-                            )}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12px] text-[#3f3f46]">
-                            {row.requestNo || "—"}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-right text-[12px] text-[#3f3f46]">
-                            {row.recWeight.toFixed(3)}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-right text-[12px] text-[#3f3f46]">
-                            {row.recPieces}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-right text-[12px] text-[#3f3f46]">
-                            {row.rejectedPcs}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-right text-[12px] text-[#3f3f46]">
-                            {row.rate.toFixed(2)}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-right text-[12.5px] font-medium text-[#171717]">
-                            {row.amount.toFixed(2)}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12px] text-[#3f3f46]">
-                            {row.hsnCode || "—"}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-1.5 text-right">
-                            <DeleteActionButton
-                              onClick={() => handleRemoveItem(row.id)}
-                              label={`Remove ${row.productName}`}
-                            />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            {/* Bottom Grid: 5. Bank Details | 6. Received Summary + 8. Additional + 9. Print | 7. Tax & Amount */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* 5. Bank Details (from Settings) */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                      <SubMenuIcon name="landmark" className="h-3.5 w-3.5" />
-                    </span>
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      5. Bank Details
-                    </h2>
-                  </div>
-                  <Link
-                    href="/utilities/settings"
-                    className="text-[11px] font-medium text-[#047857] hover:underline"
-                  >
-                    Edit in Settings
-                  </Link>
-                </div>
-
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 p-4 text-[12px]">
-                  <div>
-                    <div className="text-[11px] text-[#8b8d94]">
-                      Company Name
-                    </div>
-                    <div className="font-medium text-[#171717]">
-                      {settings.bank.companyName || "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8d94]">Place</div>
-                    <div className="text-[#27272a]">
-                      {settings.bank.place || "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8d94]">Bank Name</div>
-                    <div className="text-[#27272a]">
-                      {settings.bank.bankName || "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8d94]">Branch</div>
-                    <div className="text-[#27272a]">
-                      {settings.bank.branch || "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8d94]">Bank A/C</div>
-                    <div className="text-[#27272a]">
-                      {settings.bank.bankAccount || "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8d94]">IFSC Code</div>
-                    <div className="text-[#27272a]">
-                      {settings.bank.ifscCode || "—"}
-                    </div>
-                  </div>
-                  <div className="col-span-2">
-                    <div className="text-[11px] text-[#8b8d94]">UPI No</div>
-                    <div className="text-[#27272a]">
-                      {settings.bank.upiNo || "—"}
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* 6. Received Summary + 8. Additional Details + 9. Print Options */}
-              <section className="flex flex-col justify-between rounded-lg border border-[#e6e8eb] bg-white">
-                <div>
-                  <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      6. Received Summary &amp; 8. Additional Details
-                    </h2>
-                  </div>
-
-                  <div className="space-y-3 p-4">
-                    <div className="grid grid-cols-3 gap-2 rounded-md border border-[#e4e4e7] bg-[#fafafa] p-2.5 text-center">
-                      <div>
-                        <div className="text-[10.5px] text-[#6b7280]">
-                          Received Wt
-                        </div>
-                        <div className="text-[13px] font-medium text-[#171717]">
-                          {summary.totalRecWeight.toFixed(3)}
-                        </div>
-                      </div>
-                      <div className="border-l border-[#e4e4e7]">
-                        <div className="text-[10.5px] text-[#6b7280]">
-                          Received Pcs
-                        </div>
-                        <div className="text-[13px] font-medium text-[#171717]">
-                          {summary.totalRecPieces}
-                        </div>
-                      </div>
-                      <div className="border-l border-[#e4e4e7]">
-                        <div className="text-[10.5px] text-[#6b7280]">
-                          Rejected Pcs
-                        </div>
-                        <div className="text-[13px] font-medium text-[#171717]">
-                          {summary.totalRejectedPcs}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-1">
-                      <label
-                        htmlFor="hb-inwords"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        In Words
-                      </label>
-                      <input
-                        id="hb-inwords"
-                        type="text"
-                        value={effectiveInWords}
-                        onChange={(e) => setCustomInWords(e.target.value)}
-                        disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-1">
-                      <label
-                        htmlFor="hb-narration"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        Narration
-                      </label>
-                      <input
-                        id="hb-narration"
-                        type="text"
-                        value={narration}
-                        onChange={(e) => setNarration(e.target.value)}
-                        placeholder="Remarks / narration..."
-                        disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                      />
-                    </div>
-
-                    {/* 9. Print Options */}
-                    <div className="space-y-1.5 pt-1">
-                      <div className="text-[11.5px] font-medium text-[#52525b]">
-                        9. Print Options
-                      </div>
-                      <div className="flex flex-wrap items-center gap-4 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-[12px] text-[#27272a]">
-                        <label className="flex cursor-pointer items-center gap-1.5">
-                          <input
-                            type="radio"
-                            name="printOption"
-                            value="with_ref_pcs"
-                            checked={printOption === "with_ref_pcs"}
-                            onChange={() => setPrintOption("with_ref_pcs")}
-                            disabled={isSaving}
-                            className="h-3.5 w-3.5 accent-[#18a957]"
-                          />
-                          <span>With Ref Pcs</span>
-                        </label>
-                        <label className="flex cursor-pointer items-center gap-1.5">
-                          <input
-                            type="radio"
-                            name="printOption"
-                            value="without_ref_pcs"
-                            checked={printOption === "without_ref_pcs"}
-                            onChange={() => setPrintOption("without_ref_pcs")}
-                            disabled={isSaving}
-                            className="h-3.5 w-3.5 accent-[#18a957]"
-                          />
-                          <span>Without Ref Pcs</span>
-                        </label>
-                        <label className="flex cursor-pointer items-center gap-1.5 border-l border-[#e4e4e7] pl-3">
-                          <input
-                            type="checkbox"
-                            checked={printPdf}
-                            onChange={(e) => setPrintPdf(e.target.checked)}
-                            disabled={isSaving}
-                            className="h-3.5 w-3.5 accent-[#18a957]"
-                          />
-                          <span>PDF</span>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* 7. Tax & Amount Details + Save / Save & Print */}
-              <section className="flex flex-col justify-between rounded-lg border border-[#e6e8eb] bg-white">
-                <div>
-                  <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      7. Tax &amp; Amount Details
-                    </h2>
-
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-[#171717]">
-                      <input
-                        type="checkbox"
-                        checked={gstEnabled}
-                        onChange={(e) => {
-                          setGstEnabled(e.target.checked);
-                          setCustomInWords(null);
-                        }}
-                        disabled={isSaving}
-                        className="h-3.5 w-3.5 accent-[#18a957]"
-                      />
-                      <span>GST</span>
-                    </label>
-                  </div>
-
-                  <div className="space-y-2.5 p-4 text-[12.5px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">Amount Before Tax</span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {summary.amountBeforeTax.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">
-                        CGST {settings.gst.cgstPercent}%
-                      </span>
-                      <span className="text-[#27272a]">
-                        ₹ {summary.cgstAmount.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">
-                        SGST {settings.gst.sgstPercent}%
-                      </span>
-                      <span className="text-[#27272a]">
-                        ₹ {summary.sgstAmount.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">
-                        IGST {settings.gst.igstPercent}%
-                      </span>
-                      <span className="text-[#27272a]">
-                        ₹ {summary.igstAmount.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between border-t border-[#e6e8eb] pt-2.5 text-[14px] font-medium text-[#171717]">
-                      <span>Net Amount</span>
-                      <span className="text-[#047857]">
-                        ₹ {summary.netAmount.toFixed(2)}
-                      </span>
-                    </div>
-
-                    {settings.gst.gstNumber && (
-                      <div className="rounded border border-[#f0f1f3] bg-[#fafafa] px-2.5 py-1.5 text-[11px] text-[#6b7280]">
-                        Company GSTIN:{" "}
-                        <span className="font-medium text-[#27272a]">
-                          {settings.gst.gstNumber}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Save & Save & Print Buttons */}
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-4 py-3">
-                  <button
-                    type="submit"
-                    disabled={isSaving}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-[#d4d4d8] bg-white px-4 text-[12.5px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5] disabled:opacity-60"
-                  >
-                    {isSaving ? "Saving..." : "Save"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleSaveBill(true)}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
-                  >
-                    {isSaving ? "Saving..." : "Save & Print"}
-                  </button>
-                </div>
-              </section>
             </div>
-          </form>
-        </main>
-      </div>
+          </div>
+        </section>
+
+        {/* 3. Product / Item Entry Strip (Navy Header Labels + Soft Mint Inputs matching ERP design) */}
+        <section
+          ref={itemEntrySectionRef}
+          className="shrink-0 border-b border-[#94a3b8] bg-white px-3 py-1.5"
+        >
+          <div className="grid grid-cols-2 items-end gap-1.5 sm:grid-cols-6 lg:grid-cols-12">
+            {/* C2 Checkbox */}
+            <div className="flex h-7 items-center gap-1 lg:col-span-1">
+              <label className="flex h-7 w-full cursor-pointer items-center justify-center gap-1 rounded-sm border border-[#cbd5e1] bg-[#f8fafc] px-1.5 text-[11.5px] font-medium text-[#1e3a8a] hover:bg-[#edf9ee]">
+                <input
+                  id="hb-c2"
+                  type="checkbox"
+                  checked={itemDraft.c2}
+                  onChange={(e) =>
+                    updateItemNumberAndAmount({ c2: e.target.checked })
+                  }
+                  disabled={isSaving}
+                  className="h-3.5 w-3.5 accent-[#18a957]"
+                />
+                <span>C2</span>
+              </label>
+            </div>
+
+            {/* Product Name */}
+            <div className="col-span-2 flex flex-col gap-0.5 lg:col-span-3">
+              <label
+                htmlFor="hb-prod"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Product Name
+              </label>
+              <SearchableSelect
+                id="hb-prod"
+                ariaLabel="Product Name"
+                triggerRef={productSelectRef}
+                value={itemDraft.productId}
+                onChange={handleProductSelect}
+                options={productOptions}
+                placeholder="Select Product"
+                searchPlaceholder="Search product..."
+                emptyMessage="No products found"
+                allowClear
+                compact
+                triggerClassName="border-[#9ab59f] bg-[#edf9ee] hover:border-[#18a957]"
+                disabled={isSaving}
+              />
+            </div>
+
+            {/* Request No */}
+            <div className="flex flex-col gap-0.5 lg:col-span-1">
+              <label
+                htmlFor="hb-req"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Request No
+              </label>
+              <input
+                id="hb-req"
+                type="text"
+                value={itemDraft.requestNo}
+                onChange={(e) =>
+                  setItemDraft((p) => ({ ...p, requestNo: e.target.value }))
+                }
+                placeholder="Req no"
+                disabled={isSaving}
+                className="h-7 rounded-sm border border-[#9ab59f] bg-[#edf9ee] px-1.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* Rec Weight */}
+            <div className="flex flex-col gap-0.5 lg:col-span-1">
+              <label
+                htmlFor="hb-wt"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Rec Weight
+              </label>
+              <NumberInput
+                id="hb-wt"
+                maxDecimals={3}
+                value={itemDraft.recWeight}
+                onValueChange={(val) =>
+                  setItemDraft((p) => ({ ...p, recWeight: val }))
+                }
+                placeholder="Weight"
+                disabled={isSaving}
+                className="h-7 rounded-sm border border-[#9ab59f] bg-[#edf9ee] px-1.5 text-right text-[12px] text-[#171717] placeholder:text-[#78927d] focus:border-[#18a957] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* Rec Pieces */}
+            <div className="flex flex-col gap-0.5 lg:col-span-1">
+              <label
+                htmlFor="hb-pcs"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Rec Pieces
+              </label>
+              <NumberInput
+                id="hb-pcs"
+                allowDecimal={false}
+                value={itemDraft.recPieces}
+                onValueChange={(val) =>
+                  updateItemNumberAndAmount({ recPieces: val })
+                }
+                placeholder="Pcs"
+                disabled={isSaving}
+                className="h-7 rounded-sm border border-[#9ab59f] bg-[#edf9ee] px-1.5 text-right text-[12px] text-[#171717] placeholder:text-[#78927d] focus:border-[#18a957] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* Rejected Pcs */}
+            <div className="flex flex-col gap-0.5 lg:col-span-1">
+              <label
+                htmlFor="hb-rej"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Rejected Pcs
+              </label>
+              <NumberInput
+                id="hb-rej"
+                allowDecimal={false}
+                value={itemDraft.rejectedPcs}
+                onValueChange={(val) =>
+                  updateItemNumberAndAmount({ rejectedPcs: val })
+                }
+                placeholder="Rej"
+                disabled={isSaving}
+                className="h-7 rounded-sm border border-[#9ab59f] bg-[#edf9ee] px-1.5 text-right text-[12px] text-[#171717] placeholder:text-[#78927d] focus:border-[#18a957] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* Rate */}
+            <div className="flex flex-col gap-0.5 lg:col-span-1">
+              <label
+                htmlFor="hb-rate"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Rate
+              </label>
+              <input
+                id="hb-rate"
+                type="text"
+                value={itemDraft.rate}
+                readOnly
+                disabled
+                tabIndex={-1}
+                placeholder="0.00"
+                className="h-7 cursor-not-allowed rounded-sm border border-[#9ab59f] bg-[#e3f3e6] px-1.5 text-right text-[12px] font-medium text-[#334155] focus:outline-none"
+              />
+            </div>
+
+            {/* Amount */}
+            <div className="flex flex-col gap-0.5 lg:col-span-1">
+              <label
+                htmlFor="hb-amt"
+                className="text-center text-[11px] font-medium text-[#1e3a8a]"
+              >
+                Amount
+              </label>
+              <NumberInput
+                id="hb-amt"
+                maxDecimals={2}
+                value={itemDraft.amount}
+                onValueChange={(val) =>
+                  setItemDraft((p) => ({ ...p, amount: val }))
+                }
+                placeholder="Amt"
+                disabled={isSaving}
+                className="h-7 rounded-sm border border-[#9ab59f] bg-[#edf9ee] px-1.5 text-right text-[12px] font-medium text-[#171717] placeholder:text-[#78927d] focus:border-[#18a957] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* HSN Code + Add Button */}
+            <div className="col-span-2 flex items-end gap-1 lg:col-span-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <label
+                  htmlFor="hb-hsn"
+                  className="text-center text-[11px] font-medium text-[#1e3a8a]"
+                >
+                  HSN Code
+                </label>
+                <input
+                  id="hb-hsn"
+                  type="text"
+                  value={itemDraft.hsnCode}
+                  onChange={(e) =>
+                    setItemDraft((p) => ({ ...p, hsnCode: e.target.value }))
+                  }
+                  placeholder="HSN"
+                  disabled={isSaving}
+                  className="h-7 w-full rounded-sm border border-[#9ab59f] bg-[#edf9ee] px-1.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddItem}
+                disabled={isSaving}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-sm bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+              >
+                + Add
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 4. Product Details Grid (Fills remaining viewport height cleanly with internal scroll!) */}
+        <section className="flex min-h-[120px] flex-1 flex-col overflow-hidden border-b border-[#94a3b8] bg-[#949aa4]/45">
+          <div className="flex-1 overflow-auto">
+            <table className="w-full min-w-[820px] border-collapse text-left">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#6ba1c7] bg-gradient-to-b from-[#9bd0ef] to-[#7cbbe3] text-[11.5px] font-medium text-[#142d4c]">
+                  <th className="w-12 border-r border-[#6ba1c7]/70 px-2.5 py-1.5">
+                    Sno
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5">
+                    Product Name
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5">
+                    Request No
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5 text-right">
+                    Received Wt
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5 text-right">
+                    Received Pcs
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5 text-right">
+                    Rejected Pcs
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5 text-right">
+                    Rate
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5 text-right">
+                    Amount
+                  </th>
+                  <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5">
+                    HSN Code
+                  </th>
+                  <th className="w-12 px-2 py-1.5 text-center">Del</th>
+                </tr>
+              </thead>
+              <tbody>
+                {billItems.length === 0 ? (
+                  <tr className="bg-white/90">
+                    <td
+                      colSpan={10}
+                      className="border-b border-[#cbd5e1] px-4 py-3 text-center text-[12px] text-[#64748b]"
+                    >
+                      Select Product Name above, fill Weight / Pieces, and press
+                      Enter on C2 (or click + Add) to add items.
+                    </td>
+                  </tr>
+                ) : (
+                  billItems.map((row, idx) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#f8fafc]"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#d8eefb]/60 px-2.5 py-1 text-[11.5px] font-medium text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-[12px] font-medium text-[#171717]">
+                        {row.productName}
+                        {row.c2 && (
+                          <span className="ml-1.5 rounded border border-[#bbf7d0] bg-[#ecfdf5] px-1.5 py-0.5 text-[10px] font-medium text-[#047857]">
+                            C2
+                          </span>
+                        )}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-[12px] text-[#334155]">
+                        {row.requestNo || "—"}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-right text-[12px] tabular-nums text-[#171717]">
+                        {row.recWeight.toFixed(3)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-right text-[12px] tabular-nums text-[#171717]">
+                        {row.recPieces}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-right text-[12px] tabular-nums text-[#171717]">
+                        {row.rejectedPcs}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-right text-[12px] tabular-nums text-[#334155]">
+                        {row.rate.toFixed(2)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-right text-[12px] font-medium tabular-nums text-[#171717]">
+                        {row.amount.toFixed(2)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-[12px] text-[#334155]">
+                        {row.hsnCode || "—"}
+                      </td>
+                      <td className="px-2 py-0.5 text-center">
+                        <DeleteActionButton
+                          onClick={() => handleRemoveItem(row.id)}
+                          label={`Remove ${row.productName}`}
+                        />
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 5. Bank Details | 6. Received Summary & UPI | 7. Tax & Net Amount */}
+        <section className="shrink-0 bg-[#f4f4f5] px-3 py-2">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+            {/* 5. Bank Details Frame */}
+            <div className="rounded border border-[#cbd5e1] bg-[#f8f9fa] px-2.5 py-1.5 lg:col-span-4">
+              <div className="mb-1 flex items-center justify-between border-b border-[#e2e8f0] pb-0.5">
+                <span className="text-[11px] font-medium text-[#334155]">
+                  Bank Details
+                </span>
+                <Link
+                  href="/utilities/settings"
+                  className="text-[10.5px] font-medium text-[#047857] hover:underline"
+                >
+                  Edit in Settings
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 gap-y-1 text-[11.5px]">
+                <div className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[#475569]">
+                    Company Name
+                  </span>
+                  <div className="h-6 flex-1 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6 font-medium text-[#171717]">
+                    {settings.bank.companyName || "—"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[#475569]">Place</span>
+                  <div className="h-6 flex-1 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6 text-[#171717]">
+                    {settings.bank.place || "—"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[#475569]">Bank Name</span>
+                  <div className="h-6 flex-1 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6 text-[#171717]">
+                    {settings.bank.bankName || "—"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[#475569]">Branch</span>
+                  <div className="h-6 flex-1 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6 text-[#171717]">
+                    {settings.bank.branch || "—"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[#475569]">Bank A/C</span>
+                  <div className="h-6 flex-1 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6 text-[#171717]">
+                    {settings.bank.bankAccount || "—"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[#475569]">
+                    IFSC Code
+                  </span>
+                  <div className="h-6 flex-1 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6 text-[#171717]">
+                    {settings.bank.ifscCode || "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 6. Received Summary + UPI No + GST Toggle + In Words */}
+            <div className="flex flex-col justify-between gap-2 lg:col-span-4">
+              {/* Received Wt / Pcs / Rejected Pcs Boxes */}
+              <div className="grid grid-cols-3 gap-1.5">
+                <div>
+                  <div className="mb-0.5 text-center text-[11px] font-medium text-[#171717]">
+                    Received Wt
+                  </div>
+                  <div className="flex h-7 items-center justify-center rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                    {summary.totalRecWeight.toFixed(3)}
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-0.5 text-center text-[11px] font-medium text-[#171717]">
+                    Received Pcs
+                  </div>
+                  <div className="flex h-7 items-center justify-center rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                    {summary.totalRecPieces}
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-0.5 text-center text-[11px] font-medium text-[#171717]">
+                    Rejected Pcs
+                  </div>
+                  <div className="flex h-7 items-center justify-center rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                    {summary.totalRejectedPcs}
+                  </div>
+                </div>
+              </div>
+
+              {/* UPI No + GST Checkbox */}
+              <div className="flex items-end justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="mb-0.5 text-[11px] font-medium text-[#171717]">
+                    UPI No :-
+                  </div>
+                  <div className="h-6.5 truncate rounded-sm border border-[#cbd5e1] bg-white px-2 leading-6.5 text-[12px] text-[#171717]">
+                    {settings.bank.upiNo || "—"}
+                  </div>
+                </div>
+
+                <label className="flex h-6.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-[#cbd5e1] bg-white px-2.5 text-[12px] font-medium text-[#171717]">
+                  <input
+                    type="checkbox"
+                    checked={gstEnabled}
+                    onChange={(e) => {
+                      setGstEnabled(e.target.checked);
+                      setCustomInWords(null);
+                    }}
+                    disabled={isSaving}
+                    className="h-3.5 w-3.5 accent-[#18a957]"
+                  />
+                  <span>GST</span>
+                </label>
+              </div>
+
+              {/* In Words */}
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="hb-inwords"
+                  className="shrink-0 text-[11.5px] font-medium text-[#1e3a8a]"
+                >
+                  In Words :
+                </label>
+                <input
+                  id="hb-inwords"
+                  type="text"
+                  value={effectiveInWords}
+                  onChange={(e) => setCustomInWords(e.target.value)}
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] text-[#1e3a8a] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* 7. Tax & Amount Details Panel */}
+            <div className="flex flex-col justify-between gap-1.5 lg:col-span-4">
+              <div className="space-y-1 rounded border border-[#cbd5e1] bg-[#f8f9fa] p-2">
+                <div className="flex items-center gap-2">
+                  <span className="flex w-36 shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#b91c1c]">
+                    <span className="text-[10px]">&#9654;</span>
+                    <span>Amount Before Tax</span>
+                  </span>
+                  <div className="flex h-6.5 flex-1 items-center justify-end rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12px] font-medium tabular-nums text-[#171717]">
+                    {summary.amountBeforeTax.toFixed(2)}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="w-36 shrink-0 pl-3.5 text-[11.5px] font-medium text-[#171717]">
+                    CGST {settings.gst.cgstPercent}%
+                  </span>
+                  <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12px] tabular-nums text-[#171717]">
+                    {summary.cgstAmount.toFixed(2)}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="w-36 shrink-0 pl-3.5 text-[11.5px] font-medium text-[#171717]">
+                    SGST {settings.gst.sgstPercent}%
+                  </span>
+                  <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12px] tabular-nums text-[#171717]">
+                    {summary.sgstAmount.toFixed(2)}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="w-36 shrink-0 pl-3.5 text-[11.5px] font-medium text-[#171717]">
+                    IGST {settings.gst.igstPercent}%
+                  </span>
+                  <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#cbd5e1] bg-white px-2 text-[12px] tabular-nums text-[#171717]">
+                    {summary.igstAmount.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Net Amount Highlighted Row */}
+              <div className="flex items-center gap-2 rounded border border-[#94a3b8] bg-white px-2 py-1.5">
+                <span className="flex w-36 shrink-0 items-center gap-1 text-[12px] font-medium text-[#b91c1c]">
+                  <span className="text-[10px]">&#9654;</span>
+                  <span>Net Amount</span>
+                </span>
+                <div className="flex h-7 flex-1 items-center justify-end rounded-sm border border-[#86efac] bg-[#edf9ee] px-2.5 text-[14px] font-medium tabular-nums text-[#047857]">
+                  ₹ {summary.netAmount.toFixed(2)}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Bottom Action Bar: Narration + Print Options + Save / Save & Print */}
+        <section className="shrink-0 border-t border-[#cbd5e1] bg-[#e9eaed] px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-[220px] flex-1 items-center gap-2">
+              <label
+                htmlFor="hb-narration"
+                className="shrink-0 text-[12px] font-medium text-[#171717]"
+              >
+                Narration
+              </label>
+              <input
+                id="hb-narration"
+                type="text"
+                value={narration}
+                onChange={(e) => setNarration(e.target.value)}
+                placeholder="Remarks / narration..."
+                disabled={isSaving}
+                className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[12px]">
+              <label className="flex cursor-pointer items-center gap-1 text-[#171717]">
+                <input
+                  type="radio"
+                  name="printOption"
+                  value="with_ref_pcs"
+                  checked={printOption === "with_ref_pcs"}
+                  onChange={() => setPrintOption("with_ref_pcs")}
+                  disabled={isSaving}
+                  className="h-3.5 w-3.5 accent-[#18a957]"
+                />
+                <span>1 With Rej Pcs</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1 text-[#171717]">
+                <input
+                  type="radio"
+                  name="printOption"
+                  value="without_ref_pcs"
+                  checked={printOption === "without_ref_pcs"}
+                  onChange={() => setPrintOption("without_ref_pcs")}
+                  disabled={isSaving}
+                  className="h-3.5 w-3.5 accent-[#18a957]"
+                />
+                <span>2 Without Rej Pcs</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1 font-medium text-[#b91c1c]">
+                <input
+                  type="checkbox"
+                  checked={printPdf}
+                  onChange={(e) => setPrintPdf(e.target.checked)}
+                  disabled={isSaving}
+                  className="h-3.5 w-3.5 accent-[#b91c1c]"
+                />
+                <span>3 PDF</span>
+              </label>
+
+              <div className="flex items-center gap-1.5 pl-1">
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#94a3b8] bg-[#f8fafc] px-5 text-[12.5px] font-medium text-[#171717] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+                >
+                  {isSaving ? "Saving..." : "Save"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => void handleSaveBill(true)}
+                  className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#14904a] bg-[#18a957] px-5 text-[12.5px] font-medium text-white shadow-2xs transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                >
+                  {isSaving ? "Saving..." : "Save & Print"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </form>
 
       <QuickNewPartyModal
         open={newPartyOpen}

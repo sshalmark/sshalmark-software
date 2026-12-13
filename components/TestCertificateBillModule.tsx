@@ -27,7 +27,6 @@ import {
   fetchBusinessSettings,
   type AllBusinessSettings,
 } from "@/lib/settings";
-import { SubMenuIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
@@ -643,209 +642,216 @@ export function TestCertificateBillModule() {
     focusNextFormControl(target);
   };
 
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefreshBill = async () => {
+    setIsRefreshing(true);
+    try {
+      const [latestBillSnap, bizSettings] = await Promise.all([
+        serverGetDocs(
+          query(
+            collection(db, "testCertificateBills"),
+            orderBy("createdAt", "desc"),
+            limit(1)
+          ),
+          "testCertificateBills:refreshSeq"
+        ),
+        fetchBusinessSettings(),
+      ]);
+
+      setSettings(bizSettings);
+      applySettingsToForm(bizSettings);
+
+      const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
+      let nextSeq = 1;
+      if (!latestBillSnap.empty) {
+        if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+          nextSeq = latestSeqRaw + 1;
+        } else {
+          const countSnap = await serverGetCount(
+            collection(db, "testCertificateBills"),
+            "testCertificateBills:countRefresh"
+          );
+          nextSeq = countSnap.data().count + 1;
+        }
+      }
+
+      resetForm(nextSeq);
+      toast.info(`Entry refreshed — Bill No: ${formatBillNo(nextSeq)}`);
+      requestAnimationFrame(() => firstFieldRef.current?.focus());
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to refresh entry."
+      );
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   return (
     <>
-      <div className="flex flex-1 flex-col bg-[#fafafa] print:hidden">
-        {/* Secondary Toolbar */}
-        <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-            <Link
-              href="/"
-              className="text-[#6b7280] transition-colors hover:text-[#171717]"
-            >
-              Overview
-            </Link>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="text-[#6b7280]">Transactions</span>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="truncate font-medium text-[#171717]">
-              Test Certificate Bill
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSaveBill(false);
+        }}
+        onKeyDown={handleFormKeyDown}
+        className="flex flex-1 flex-col bg-[#f1f2f4] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:hidden"
+      >
+        {/* Top ERP Window Title Bar */}
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+              TEST CERTIFICATE BILL
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-              Bill No:{" "}
-              <span className="font-medium text-[#171717]">{billNo}</span>
-            </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isRefreshing || isSaving}
+              onClick={() => void handleRefreshBill()}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-2.5 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#fff7ed] disabled:opacity-60"
+            >
+              {isRefreshing ? "Loading..." : "Entry"}
+            </button>
+            <Link
+              href="/views/test-certificate-bill-reg"
+              className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
+            >
+              Register
+            </Link>
             <Link
               href="/utilities/settings"
-              className="hidden rounded-md border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] text-[#52525b] transition-colors hover:border-[#d4d4d8] hover:text-[#171717] sm:inline-flex"
+              className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
             >
               Settings
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-2.5 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+            >
+              Exit
             </Link>
           </div>
         </div>
 
-        {/* Main Workspace Form */}
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSaveBill(false);
-            }}
-            onKeyDown={handleFormKeyDown}
-            className="space-y-4"
-          >
-            {/* Row 1: 1. Bill Details & 2. Customer Details */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-              {/* 1. Bill Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
-                  <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                    <SubMenuIcon name="award" className="h-3.5 w-3.5" />
-                  </span>
-                  <h1 className="text-[13.5px] font-medium text-[#171717]">
-                    1. Bill Details
-                  </h1>
+        {/* Centered Single-Viewport ERP Panel */}
+        <div className="flex flex-1 items-start justify-center overflow-y-auto p-2 sm:p-3 lg:items-center lg:overflow-hidden">
+          <div className="flex w-full max-w-[980px] flex-col overflow-hidden rounded border border-[#94a3b8] bg-white shadow-sm">
+            {/* Top Gray Bill No & Date Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#94a3b8] bg-[#c7c9ce]/75 px-3 py-1.5">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="tc-bill-no"
+                  className="text-[12px] font-medium text-[#171717]"
+                >
+                  Bill No.
+                </label>
+                <input
+                  ref={firstFieldRef}
+                  id="tc-bill-no"
+                  type="text"
+                  value={billNo}
+                  onChange={(e) => setBillNo(e.target.value)}
+                  placeholder="TC-0001"
+                  disabled={isSaving}
+                  className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-center text-[13px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="tc-date"
+                  className="text-[12px] font-medium text-[#171717]"
+                >
+                  Date :
+                </label>
+                <div className="w-40">
+                  <CustomDatePicker
+                    id="tc-date"
+                    ariaLabel="Bill Date"
+                    value={billDate}
+                    onChange={setBillDate}
+                    placeholder="Select date"
+                    compact
+                    disabled={isSaving}
+                  />
                 </div>
+              </div>
+            </div>
 
-                <div className="space-y-3 p-4">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bill-no"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Bill No.
-                    </label>
-                    <input
-                      ref={firstFieldRef}
-                      id="tc-bill-no"
-                      type="text"
-                      value={billNo}
-                      onChange={(e) => setBillNo(e.target.value)}
-                      placeholder="TC-0001"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-date"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Date
-                    </label>
-                    <CustomDatePicker
-                      id="tc-date"
-                      ariaLabel="Bill Date"
-                      value={billDate}
-                      onChange={setBillDate}
-                      placeholder="Select date"
-                      disabled={isSaving}
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 2. Customer Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white lg:col-span-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                      <SubMenuIcon name="users" className="h-3.5 w-3.5" />
-                    </span>
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      2. Customer Details
-                    </h2>
-                  </div>
-
-                  <label className="flex cursor-pointer items-center gap-2 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#27272a]">
-                    <input
-                      id="tc-local"
-                      type="checkbox"
-                      checked={isLocal}
-                      onChange={(e) => setIsLocal(e.target.checked)}
-                      disabled={isSaving}
-                      className="h-3.5 w-3.5 accent-[#18a957]"
-                    />
-                    <span>Local ({isLocal ? "Local" : "Out Station"})</span>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {/* City Dropdown */}
-                  <div className="flex flex-col gap-1">
+            {/* 2. Customer Details Strip (Plum Labels + Local + Date/Time readout) */}
+            <div className="border-b border-[#cbd5e1] bg-[#f4f4f6] px-3 py-2">
+              <div className="grid grid-cols-1 gap-2 lg:grid-cols-12">
+                {/* Left Party Fields */}
+                <div className="grid grid-cols-1 gap-x-2.5 gap-y-1 sm:grid-cols-12 lg:col-span-9">
+                  {/* City + New */}
+                  <div className="flex items-center gap-2 sm:col-span-12">
                     <label
                       htmlFor="tc-city"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      className="w-24 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
-                      City
+                      CITY
                     </label>
-                    <SearchableSelect
-                      id="tc-city"
-                      ariaLabel="City"
-                      value={selectedCity}
-                      onChange={setSelectedCity}
-                      options={cities}
-                      placeholder={isLoading ? "Loading..." : "Select City"}
-                      searchPlaceholder="Search city..."
-                      allowClear
-                      disabled={isSaving}
-                    />
-                  </div>
-
-                  {/* Party Name Dropdown + New */}
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <div className="flex items-center justify-between">
-                      <label
-                        htmlFor="tc-party"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        Party Name <span className="text-[#dc2626]">*</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setNewPartyOpen(true)}
+                    <div className="min-w-0 flex-1 max-w-[400px]">
+                      <SearchableSelect
+                        id="tc-city"
+                        ariaLabel="City"
+                        value={selectedCity}
+                        onChange={setSelectedCity}
+                        options={cities}
+                        placeholder={isLoading ? "Loading..." : "Select City"}
+                        searchPlaceholder="Search city..."
+                        allowClear
+                        compact
                         disabled={isSaving}
-                        className="cursor-pointer rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[10.5px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5]"
-                      >
-                        + New
-                      </button>
+                      />
                     </div>
-                    <SearchableSelect
-                      id="tc-party"
-                      ariaLabel="Party Name"
-                      value={selectedPartyId}
-                      onChange={handlePartyChange}
-                      options={partyOptions}
-                      placeholder={
-                        isLoading ? "Loading customers..." : "Select Party Name"
-                      }
-                      searchPlaceholder="Search customer name..."
-                      emptyMessage="No customers found"
-                      allowClear
+                    <button
+                      type="button"
+                      onClick={() => setNewPartyOpen(true)}
                       disabled={isSaving}
-                    />
+                      className="inline-flex h-7 cursor-pointer items-center rounded border border-[#b4b8bf] bg-[#e9eaed] px-3 text-[11.5px] font-medium text-[#171717] transition-colors hover:border-[#18a957] hover:bg-[#ecfdf5] hover:text-[#047857]"
+                    >
+                      New
+                    </button>
                   </div>
 
-                  {/* Code */}
-                  <div className="flex flex-col gap-1">
+                  {/* Party Name */}
+                  <div className="flex items-center gap-2 sm:col-span-12">
                     <label
-                      htmlFor="tc-code"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      htmlFor="tc-party"
+                      className="w-24 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
-                      Code
+                      PARTY NAME <span className="text-[#dc2626]">*</span>
                     </label>
-                    <input
-                      id="tc-code"
-                      type="text"
-                      value={partyCode}
-                      onChange={(e) => setPartyCode(e.target.value)}
-                      placeholder="Customer code"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
+                    <div className="min-w-0 flex-1 max-w-[465px]">
+                      <SearchableSelect
+                        id="tc-party"
+                        ariaLabel="Party Name"
+                        value={selectedPartyId}
+                        onChange={handlePartyChange}
+                        options={partyOptions}
+                        placeholder={
+                          isLoading ? "Loading customers..." : "Select Party Name"
+                        }
+                        searchPlaceholder="Search customer name..."
+                        emptyMessage="No customers found"
+                        allowClear
+                        compact
+                        disabled={isSaving}
+                      />
+                    </div>
                   </div>
 
                   {/* Address */}
-                  <div className="flex flex-col gap-1 sm:col-span-2">
+                  <div className="flex items-center gap-2 sm:col-span-12">
                     <label
                       htmlFor="tc-address"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      className="w-24 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
-                      Address
+                      ADDRESS
                     </label>
                     <input
                       id="tc-address"
@@ -854,17 +860,17 @@ export function TestCertificateBillModule() {
                       onChange={(e) => setAddress(e.target.value)}
                       placeholder="Address"
                       disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      className="h-6.5 min-w-0 flex-1 max-w-[465px] rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
                     />
                   </div>
 
-                  {/* BIS License */}
-                  <div className="flex flex-col gap-1">
+                  {/* BIS Licensee */}
+                  <div className="flex items-center gap-2 sm:col-span-12">
                     <label
                       htmlFor="tc-bis"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      className="w-24 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
-                      BIS License
+                      BIS LICENSEE
                     </label>
                     <input
                       id="tc-bis"
@@ -873,34 +879,33 @@ export function TestCertificateBillModule() {
                       onChange={(e) => setBisLicense(e.target.value)}
                       placeholder="BIS License No."
                       disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      className="h-6.5 min-w-0 flex-1 max-w-[465px] rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
                     />
                   </div>
 
-                  {/* Mobile No. */}
-                  <div className="flex flex-col gap-1">
+                  {/* Mobile No + GSTIN */}
+                  <div className="flex items-center gap-2 sm:col-span-6">
                     <label
                       htmlFor="tc-mobile"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      className="w-24 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
-                      Mobile No.
+                      MOBILE NO
                     </label>
                     <input
                       id="tc-mobile"
                       type="text"
                       value={mobileNo}
                       onChange={(e) => setMobileNo(e.target.value)}
-                      placeholder="Mobile number"
+                      placeholder="Mobile"
                       disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
                     />
                   </div>
 
-                  {/* GSTIN */}
-                  <div className="flex flex-col gap-1">
+                  <div className="flex items-center gap-2 sm:col-span-6">
                     <label
                       htmlFor="tc-gstin"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      className="w-12 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
                       GSTIN
                     </label>
@@ -909,20 +914,20 @@ export function TestCertificateBillModule() {
                       type="text"
                       value={gstin}
                       onChange={(e) => setGstin(e.target.value)}
-                      placeholder="Party GSTIN"
+                      placeholder="GSTIN"
                       maxLength={15}
                       disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
+                      className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
                     />
                   </div>
 
-                  {/* State */}
-                  <div className="flex flex-col gap-1">
+                  {/* State + Code + LOCAL toggle */}
+                  <div className="flex items-center gap-2 sm:col-span-6">
                     <label
                       htmlFor="tc-state"
-                      className="text-[11.5px] font-medium text-[#52525b]"
+                      className="w-24 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
                     >
-                      State
+                      STATE
                     </label>
                     <input
                       id="tc-state"
@@ -931,31 +936,85 @@ export function TestCertificateBillModule() {
                       onChange={(e) => setStateName(e.target.value)}
                       placeholder="State"
                       disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2 sm:col-span-6">
+                    <label
+                      htmlFor="tc-code"
+                      className="w-12 shrink-0 text-[11px] font-medium uppercase text-[#7c2378]"
+                    >
+                      CODE
+                    </label>
+                    <input
+                      id="tc-code"
+                      type="text"
+                      value={partyCode}
+                      onChange={(e) => setPartyCode(e.target.value)}
+                      placeholder="Code"
+                      disabled={isSaving}
+                      className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                    <label className="flex h-6.5 shrink-0 cursor-pointer items-center gap-1 rounded border border-[#d4d4d8] bg-white px-2 text-[11px] font-medium uppercase text-[#171717]">
+                      <input
+                        id="tc-local"
+                        type="checkbox"
+                        checked={isLocal}
+                        onChange={(e) => setIsLocal(e.target.checked)}
+                        disabled={isSaving}
+                        className="h-3.5 w-3.5 accent-[#18a957]"
+                      />
+                      <span>{isLocal ? "LOCAL" : "OUT STN"}</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Right Date & Time Info Block (crimson text matching screenshot) */}
+                <div className="flex flex-col justify-between gap-1.5 border-t border-[#e2e8f0] pt-1.5 lg:col-span-3 lg:border-l lg:border-t-0 lg:pl-3 lg:pt-0">
+                  <div className="space-y-1 text-[11.5px]">
+                    <div className="flex items-center justify-between text-[#991b1b]">
+                      <span className="font-medium">Date :</span>
+                      <span className="font-medium">{dateTimePreview.date}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[#991b1b]">
+                      <span className="font-medium">Time :</span>
+                      <span className="font-medium">{dateTimePreview.time}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-0.5">
+                    <label
+                      htmlFor="tc-datetime"
+                      className="text-[10.5px] font-medium text-[#64748b]"
+                    >
+                      Adjust Date &amp; Time
+                    </label>
+                    <CustomDatePicker
+                      id="tc-datetime"
+                      ariaLabel="Date and Time"
+                      value={dateTime}
+                      onChange={setDateTime}
+                      placeholder="Date & time"
+                      showTime
+                      compact
+                      disabled={isSaving}
                     />
                   </div>
                 </div>
-              </section>
+              </div>
             </div>
 
-            {/* 3. Assaying / Service Details */}
-            <section className="rounded-lg border border-[#e6e8eb] bg-white">
-              <div className="flex items-center gap-2 border-b border-[#f0f1f3] px-4 py-2.5">
-                <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                  <SubMenuIcon name="package" className="h-3.5 w-3.5" />
-                </span>
-                <h2 className="text-[13.5px] font-medium text-[#171717]">
-                  3. Assaying / Service Details
-                </h2>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="flex flex-col gap-1">
+            {/* 3. Assaying / Service Details (Navy Labels matching screenshot) */}
+            <div className="border-b border-[#e2e8f0] bg-white px-3 py-2">
+              <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-12">
+                {/* Row 1: Total Weight | Logo Mark | LM Rate */}
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-weight"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-28 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
-                    Total Weight (g)
+                    Total Weight
                   </label>
                   <NumberInput
                     id="tc-weight"
@@ -964,14 +1023,14 @@ export function TestCertificateBillModule() {
                     onValueChange={setTotalWeight}
                     placeholder="Weight"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-right text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-logo-mark"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-24 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
                     Logo Mark
                   </label>
@@ -980,16 +1039,16 @@ export function TestCertificateBillModule() {
                     type="text"
                     value={logoMark}
                     onChange={(e) => handleLogoMarkChange(e.target.value)}
-                    placeholder="Logo mark / qty"
+                    placeholder="Qty / mark"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-lm-rate"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-20 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
                     LM Rate
                   </label>
@@ -1000,16 +1059,35 @@ export function TestCertificateBillModule() {
                     onValueChange={handleLmRateChange}
                     placeholder="Rate"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-right text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
+                {/* Row 2: Logo Mark Note (wide) | Amount (Logo Mark) */}
+                <div className="flex items-center gap-2 sm:col-span-8">
+                  <label
+                    htmlFor="tc-lm-note"
+                    className="w-28 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
+                  >
+                    Logo Mark Note
+                  </label>
+                  <input
+                    id="tc-lm-note"
+                    type="text"
+                    value={logoMarkNote}
+                    onChange={(e) => setLogoMarkNote(e.target.value)}
+                    placeholder="Logo mark note"
+                    disabled={isSaving}
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-lm-amount"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-20 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
-                    Amount (Logo Mark)
+                    Amount
                   </label>
                   <NumberInput
                     id="tc-lm-amount"
@@ -1019,34 +1097,17 @@ export function TestCertificateBillModule() {
                       setLogoMarkAmount(val);
                       setCustomInWords(null);
                     }}
-                    placeholder="Logo mark amount"
+                    placeholder="0.00"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-[#e5e7eb] px-2 text-right text-[12px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#6b7280] focus:border-[#18a957] focus:bg-white focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="tc-lm-note"
-                    className="text-[11.5px] font-medium text-[#52525b]"
-                  >
-                    Logo Mark Note
-                  </label>
-                  <input
-                    id="tc-lm-note"
-                    type="text"
-                    value={logoMarkNote}
-                    onChange={(e) => setLogoMarkNote(e.target.value)}
-                    placeholder="Note"
-                    disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
+                {/* Row 3: Photos | Photo Rate | Amount (Photos) */}
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-photos"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-28 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
                     Photos
                   </label>
@@ -1055,16 +1116,16 @@ export function TestCertificateBillModule() {
                     allowDecimal={false}
                     value={photos}
                     onValueChange={handlePhotosChange}
-                    placeholder="Photo count"
+                    placeholder="Count"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-right text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-photo-rate"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-24 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
                     Photo Rate
                   </label>
@@ -1075,16 +1136,16 @@ export function TestCertificateBillModule() {
                     onValueChange={handlePhotoRateChange}
                     placeholder="Rate"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-right text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 sm:col-span-4">
                   <label
                     htmlFor="tc-photos-amount"
-                    className="text-[11.5px] font-medium text-[#52525b]"
+                    className="w-20 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
                   >
-                    Amount (Photos)
+                    Amount
                   </label>
                   <NumberInput
                     id="tc-photos-amount"
@@ -1094,394 +1155,351 @@ export function TestCertificateBillModule() {
                       setPhotosAmount(val);
                       setCustomInWords(null);
                     }}
-                    placeholder="Photos amount"
+                    placeholder="0.00"
                     disabled={isSaving}
-                    className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-[#e5e7eb] px-2 text-right text-[12px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#6b7280] focus:border-[#18a957] focus:bg-white focus:outline-none"
                   />
                 </div>
               </div>
-            </section>
+            </div>
 
-            {/* Bottom Grid: 4. Bank Details | 6. Additional + 7. Date & Time | 5. Payment / GST */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* 4. Bank Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                      <SubMenuIcon name="landmark" className="h-3.5 w-3.5" />
+            {/* 4. Bank Details | 5. Payment & GST Totals */}
+            <div className="bg-white px-3 py-2">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                {/* Left: Bank Details Framed Box */}
+                <div className="rounded border border-[#cbd5e1] bg-[#fafafa] px-2.5 py-1.5 lg:col-span-6">
+                  <div className="mb-1 flex items-center justify-between border-b border-[#e2e8f0] pb-0.5">
+                    <span className="text-[11px] font-medium text-[#334155]">
+                      Bank Details
                     </span>
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      4. Bank Details
-                    </h2>
-                  </div>
-                  <Link
-                    href="/utilities/settings"
-                    className="text-[11px] font-medium text-[#047857] hover:underline"
-                  >
-                    Edit in Settings
-                  </Link>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bank-co"
-                      className="text-[11px] font-medium text-[#52525b]"
+                    <Link
+                      href="/utilities/settings"
+                      className="text-[10.5px] font-medium text-[#047857] hover:underline"
                     >
-                      Company Name
-                    </label>
-                    <input
-                      id="tc-bank-co"
-                      type="text"
-                      value={bankCompanyName}
-                      onChange={(e) => setBankCompanyName(e.target.value)}
-                      placeholder="Company name"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
+                      Edit in Settings
+                    </Link>
                   </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bank-place"
-                      className="text-[11px] font-medium text-[#52525b]"
-                    >
-                      Place
-                    </label>
-                    <input
-                      id="tc-bank-place"
-                      type="text"
-                      value={bankPlace}
-                      onChange={(e) => setBankPlace(e.target.value)}
-                      placeholder="Place"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bank-name"
-                      className="text-[11px] font-medium text-[#52525b]"
-                    >
-                      Bank Name
-                    </label>
-                    <input
-                      id="tc-bank-name"
-                      type="text"
-                      value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
-                      placeholder="Bank name"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bank-branch"
-                      className="text-[11px] font-medium text-[#52525b]"
-                    >
-                      Branch
-                    </label>
-                    <input
-                      id="tc-bank-branch"
-                      type="text"
-                      value={bankBranch}
-                      onChange={(e) => setBankBranch(e.target.value)}
-                      placeholder="Branch"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bank-ac"
-                      className="text-[11px] font-medium text-[#52525b]"
-                    >
-                      Bank A/C
-                    </label>
-                    <input
-                      id="tc-bank-ac"
-                      type="text"
-                      value={bankAccount}
-                      onChange={(e) => setBankAccount(e.target.value)}
-                      placeholder="Account number"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-bank-ifsc"
-                      className="text-[11px] font-medium text-[#52525b]"
-                    >
-                      IFSC Code
-                    </label>
-                    <input
-                      id="tc-bank-ifsc"
-                      type="text"
-                      value={ifscCode}
-                      onChange={(e) => setIfscCode(e.target.value)}
-                      placeholder="IFSC code"
-                      maxLength={15}
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] uppercase text-[#171717] placeholder:normal-case focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 6. Additional Details + 7. Date and Time Information */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    6. Additional &amp; 7. Date and Time
-                  </h2>
-                </div>
-
-                <div className="space-y-3 p-4">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-narration"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Narration
-                    </label>
-                    <textarea
-                      id="tc-narration"
-                      rows={2}
-                      value={narration}
-                      onChange={(e) => setNarration(e.target.value)}
-                      placeholder="Remarks / narration (Shift+Enter for new line)..."
-                      disabled={isSaving}
-                      className="w-full resize-y rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-inwords"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      In Words
-                    </label>
-                    <input
-                      id="tc-inwords"
-                      type="text"
-                      value={effectiveInWords}
-                      onChange={(e) => setCustomInWords(e.target.value)}
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  {/* 7. Date and Time Information */}
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="tc-datetime"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Date &amp; Time
-                    </label>
-                    <CustomDatePicker
-                      id="tc-datetime"
-                      ariaLabel="Date and Time"
-                      value={dateTime}
-                      onChange={setDateTime}
-                      placeholder="Select date & time"
-                      showTime
-                      disabled={isSaving}
-                    />
-                    <div className="mt-1 grid grid-cols-2 gap-2 rounded border border-[#f0f1f3] bg-[#fafafa] px-2.5 py-1.5 text-[11px] text-[#52525b]">
-                      <div>
-                        <span className="text-[#8b8d94]">Date: </span>
-                        <span className="font-medium text-[#171717]">
-                          {dateTimePreview.date}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[#8b8d94]">Time: </span>
-                        <span className="font-medium text-[#171717]">
-                          {dateTimePreview.time}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-0.5">
-                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-3 py-1.5 text-[12px] text-[#27272a]">
-                      <input
-                        id="tc-pdf"
-                        type="checkbox"
-                        checked={printPdf}
-                        onChange={(e) => setPrintPdf(e.target.checked)}
-                        disabled={isSaving}
-                        className="h-3.5 w-3.5 accent-[#18a957]"
-                      />
-                      <span>PDF</span>
-                    </label>
-                  </div>
-                </div>
-              </section>
-
-              {/* 5. Payment / GST Details + Save & Save & Print */}
-              <section className="flex flex-col justify-between rounded-lg border border-[#e6e8eb] bg-white">
-                <div>
-                  <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      5. Payment / GST Details
-                    </h2>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-[#171717]">
-                      <input
-                        id="tc-gst-enabled"
-                        type="checkbox"
-                        checked={gstEnabled}
-                        onChange={(e) => {
-                          setGstEnabled(e.target.checked);
-                          setCustomInWords(null);
-                        }}
-                        disabled={isSaving}
-                        className="h-3.5 w-3.5 accent-[#18a957]"
-                      />
-                      <span>GST</span>
-                    </label>
-                  </div>
-
-                  <div className="space-y-2.5 p-4 text-[12px]">
-                    <div className="flex flex-col gap-1">
+                  <div className="grid grid-cols-1 gap-y-1 text-[11.5px]">
+                    <div className="flex items-center gap-2">
                       <label
-                        htmlFor="tc-upi"
-                        className="text-[11px] font-medium text-[#52525b]"
+                        htmlFor="tc-bank-co"
+                        className="w-24 shrink-0 text-[#475569]"
                       >
-                        UPI No.
+                        Company Name
                       </label>
                       <input
-                        id="tc-upi"
+                        id="tc-bank-co"
                         type="text"
-                        value={upiNo}
-                        onChange={(e) => setUpiNo(e.target.value)}
-                        placeholder="UPI ID / number"
+                        value={bankCompanyName}
+                        onChange={(e) => setBankCompanyName(e.target.value)}
                         disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
                       />
                     </div>
-
-                    <div className="flex items-center justify-between border-t border-[#f0f1f3] pt-2">
-                      <span className="text-[#52525b]">Gross Amount</span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {totals.grossAmount.toFixed(2)}
-                      </span>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="tc-bank-place"
+                        className="w-24 shrink-0 text-[#475569]"
+                      >
+                        Place
+                      </label>
+                      <input
+                        id="tc-bank-place"
+                        type="text"
+                        value={bankPlace}
+                        onChange={(e) => setBankPlace(e.target.value)}
+                        disabled={isSaving}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
                     </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      <div className="flex flex-col gap-1">
-                        <label
-                          htmlFor="tc-cgst-pct"
-                          className="text-[11px] font-medium text-[#52525b]"
-                        >
-                          CGST %
-                        </label>
-                        <NumberInput
-                          id="tc-cgst-pct"
-                          maxDecimals={2}
-                          value={cgstPercent}
-                          onValueChange={(val) => {
-                            setCgstPercent(val);
-                            setCustomInWords(null);
-                          }}
-                          placeholder="CGST %"
-                          disabled={isSaving || !gstEnabled}
-                          className="h-7 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
-                        />
-                        <span className="text-[10.5px] text-[#6b7280]">
-                          ₹ {totals.cgstAmount.toFixed(2)}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <label
-                          htmlFor="tc-sgst-pct"
-                          className="text-[11px] font-medium text-[#52525b]"
-                        >
-                          SGST %
-                        </label>
-                        <NumberInput
-                          id="tc-sgst-pct"
-                          maxDecimals={2}
-                          value={sgstPercent}
-                          onValueChange={(val) => {
-                            setSgstPercent(val);
-                            setCustomInWords(null);
-                          }}
-                          placeholder="SGST %"
-                          disabled={isSaving || !gstEnabled}
-                          className="h-7 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
-                        />
-                        <span className="text-[10.5px] text-[#6b7280]">
-                          ₹ {totals.sgstAmount.toFixed(2)}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <label
-                          htmlFor="tc-igst-pct"
-                          className="text-[11px] font-medium text-[#52525b]"
-                        >
-                          IGST %
-                        </label>
-                        <NumberInput
-                          id="tc-igst-pct"
-                          maxDecimals={2}
-                          value={igstPercent}
-                          onValueChange={(val) => {
-                            setIgstPercent(val);
-                            setCustomInWords(null);
-                          }}
-                          placeholder="IGST %"
-                          disabled={isSaving || !gstEnabled}
-                          className="h-7 rounded-md border border-[#d4d4d8] bg-white px-2 text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
-                        />
-                        <span className="text-[10.5px] text-[#6b7280]">
-                          ₹ {totals.igstAmount.toFixed(2)}
-                        </span>
-                      </div>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="tc-bank-name"
+                        className="w-24 shrink-0 text-[#475569]"
+                      >
+                        Bank Name
+                      </label>
+                      <input
+                        id="tc-bank-name"
+                        type="text"
+                        value={bankName}
+                        onChange={(e) => setBankName(e.target.value)}
+                        disabled={isSaving}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
                     </div>
-
-                    <div className="flex items-center justify-between border-t border-[#e6e8eb] pt-2.5 text-[14px] font-medium text-[#171717]">
-                      <span>Final Amount</span>
-                      <span className="text-[#047857]">
-                        ₹ {totals.finalAmount.toFixed(2)}
-                      </span>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="tc-bank-branch"
+                        className="w-24 shrink-0 text-[#475569]"
+                      >
+                        Branch
+                      </label>
+                      <input
+                        id="tc-bank-branch"
+                        type="text"
+                        value={bankBranch}
+                        onChange={(e) => setBankBranch(e.target.value)}
+                        disabled={isSaving}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="tc-bank-ac"
+                        className="w-24 shrink-0 text-[#475569]"
+                      >
+                        Bank A/C
+                      </label>
+                      <input
+                        id="tc-bank-ac"
+                        type="text"
+                        value={bankAccount}
+                        onChange={(e) => setBankAccount(e.target.value)}
+                        disabled={isSaving}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="tc-bank-ifsc"
+                        className="w-24 shrink-0 text-[#475569]"
+                      >
+                        IFSC Code
+                      </label>
+                      <input
+                        id="tc-bank-ifsc"
+                        type="text"
+                        value={ifscCode}
+                        onChange={(e) => setIfscCode(e.target.value)}
+                        maxLength={15}
+                        disabled={isSaving}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] uppercase text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-4 py-3">
-                  <button
-                    type="submit"
-                    disabled={isSaving}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-[#d4d4d8] bg-white px-4 text-[12.5px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5] disabled:opacity-60"
-                  >
-                    {isSaving ? "Saving..." : "Save"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleSaveBill(true)}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
-                  >
-                    {isSaving ? "Saving..." : "Save & Print"}
-                  </button>
+                {/* Right: UPI No + Gross Amount + GST / CGST / SGST / IGST + Final Amount */}
+                <div className="flex flex-col justify-between gap-1.5 lg:col-span-6">
+                  {/* UPI No */}
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="tc-upi"
+                      className="w-28 shrink-0 text-[12px] font-medium text-[#171717]"
+                    >
+                      UpiNo
+                    </label>
+                    <input
+                      id="tc-upi"
+                      type="text"
+                      value={upiNo}
+                      onChange={(e) => setUpiNo(e.target.value)}
+                      placeholder="UPI ID / number"
+                      disabled={isSaving}
+                      className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Gross Amount */}
+                  <div className="flex items-center gap-2">
+                    <span className="w-28 shrink-0 text-[12px] font-medium text-[#1e3a8a]">
+                      Gross Amount :
+                    </span>
+                    <div className="flex h-6.5 flex-1 items-center justify-end rounded-sm border border-[#b8bec8] bg-[#e5e7eb] px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                      {totals.grossAmount.toFixed(2)}
+                    </div>
+                  </div>
+
+                  {/* GST Checkbox + CGST % */}
+                  <div className="flex items-center gap-2">
+                    <div className="flex w-28 shrink-0 items-center justify-between gap-1">
+                      <label className="flex cursor-pointer items-center gap-1 text-[11.5px] font-medium text-[#171717]">
+                        <input
+                          id="tc-gst-enabled"
+                          type="checkbox"
+                          checked={gstEnabled}
+                          onChange={(e) => {
+                            setGstEnabled(e.target.checked);
+                            setCustomInWords(null);
+                          }}
+                          disabled={isSaving}
+                          className="h-3.5 w-3.5 accent-[#18a957]"
+                        />
+                        <span>GST</span>
+                      </label>
+                      <span className="text-[11.5px] font-medium text-[#171717]">
+                        CGST
+                      </span>
+                    </div>
+                    <div className="flex w-14 shrink-0 items-center gap-0.5">
+                      <NumberInput
+                        id="tc-cgst-pct"
+                        maxDecimals={2}
+                        value={cgstPercent}
+                        onValueChange={(val) => {
+                          setCgstPercent(val);
+                          setCustomInWords(null);
+                        }}
+                        placeholder="9"
+                        disabled={isSaving || !gstEnabled}
+                        className="h-6 w-full rounded-sm border border-[#b8bec8] bg-white px-1 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
+                      />
+                      <span className="text-[11px] text-[#52525b]">%</span>
+                    </div>
+                    <div className="flex h-6.5 flex-1 items-center justify-end rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] tabular-nums text-[#171717]">
+                      {totals.cgstAmount.toFixed(2)}
+                    </div>
+                  </div>
+
+                  {/* SGST % */}
+                  <div className="flex items-center gap-2">
+                    <span className="w-28 shrink-0 text-right text-[11.5px] font-medium text-[#171717]">
+                      SGST
+                    </span>
+                    <div className="flex w-14 shrink-0 items-center gap-0.5">
+                      <NumberInput
+                        id="tc-sgst-pct"
+                        maxDecimals={2}
+                        value={sgstPercent}
+                        onValueChange={(val) => {
+                          setSgstPercent(val);
+                          setCustomInWords(null);
+                        }}
+                        placeholder="9"
+                        disabled={isSaving || !gstEnabled}
+                        className="h-6 w-full rounded-sm border border-[#b8bec8] bg-white px-1 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
+                      />
+                      <span className="text-[11px] text-[#52525b]">%</span>
+                    </div>
+                    <div className="flex h-6.5 flex-1 items-center justify-end rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] tabular-nums text-[#171717]">
+                      {totals.sgstAmount.toFixed(2)}
+                    </div>
+                  </div>
+
+                  {/* IGST % */}
+                  <div className="flex items-center gap-2">
+                    <span className="w-28 shrink-0 text-right text-[11.5px] font-medium text-[#171717]">
+                      IGST
+                    </span>
+                    <div className="flex w-14 shrink-0 items-center gap-0.5">
+                      <NumberInput
+                        id="tc-igst-pct"
+                        maxDecimals={2}
+                        value={igstPercent}
+                        onValueChange={(val) => {
+                          setIgstPercent(val);
+                          setCustomInWords(null);
+                        }}
+                        placeholder="18"
+                        disabled={isSaving || !gstEnabled}
+                        className="h-6 w-full rounded-sm border border-[#b8bec8] bg-white px-1 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
+                      />
+                      <span className="text-[11px] text-[#52525b]">%</span>
+                    </div>
+                    <div className="flex h-6.5 flex-1 items-center justify-end rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] tabular-nums text-[#171717]">
+                      {totals.igstAmount.toFixed(2)}
+                    </div>
+                  </div>
+
+                  {/* Final Amount */}
+                  <div className="flex items-center gap-2">
+                    <span className="w-28 shrink-0 text-[12.5px] font-medium text-[#1e3a8a]">
+                      Final Amount :
+                    </span>
+                    <div className="flex h-7 flex-1 items-center justify-end rounded-sm border border-[#86efac] bg-[#edf9ee] px-2 text-[14px] font-medium tabular-nums text-[#047857]">
+                      {totals.finalAmount.toFixed(2)}
+                    </div>
+                  </div>
                 </div>
-              </section>
+              </div>
             </div>
-          </form>
-        </main>
-      </div>
+
+            {/* 6. Narration, In Words & PDF Row */}
+            <div className="space-y-1.5 border-t border-[#e2e8f0] bg-white px-3 py-2">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="tc-narration"
+                  className="w-20 shrink-0 text-[12px] font-medium text-[#1e3a8a]"
+                >
+                  Narration
+                </label>
+                <input
+                  id="tc-narration"
+                  type="text"
+                  value={narration}
+                  onChange={(e) => setNarration(e.target.value)}
+                  placeholder="Remarks / narration..."
+                  disabled={isSaving}
+                  className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#b8bec8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-[220px] flex-1 items-center gap-2">
+                  <label
+                    htmlFor="tc-inwords"
+                    className="w-20 shrink-0 text-[11.5px] font-medium text-[#1e3a8a]"
+                  >
+                    In Words :
+                  </label>
+                  <input
+                    id="tc-inwords"
+                    type="text"
+                    value={effectiveInWords}
+                    onChange={(e) => setCustomInWords(e.target.value)}
+                    disabled={isSaving}
+                    className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#cbd5e1] bg-white px-2 text-[11.5px] text-[#1e3a8a] focus:border-[#18a957] focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[#b91c1c]">
+                  <input
+                    id="tc-pdf"
+                    type="checkbox"
+                    checked={printPdf}
+                    onChange={(e) => setPrintPdf(e.target.checked)}
+                    disabled={isSaving}
+                    className="h-3.5 w-3.5 accent-[#b91c1c]"
+                  />
+                  <span>PDF</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Bottom Sky-Blue Action Footer (Save / Save Print / Cancel) */}
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#6ba1c7] bg-gradient-to-b from-[#9bd0ef] to-[#7cbbe3] px-3 py-2">
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#64748b] bg-[#f8fafc] px-5 text-[12.5px] font-medium text-[#171717] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+              >
+                {isSaving ? "Saving..." : "Save"}
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void handleSaveBill(true)}
+                className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#14904a] bg-[#18a957] px-5 text-[12.5px] font-medium text-white shadow-2xs transition-colors hover:bg-[#14904a] disabled:opacity-60"
+              >
+                {isSaving ? "Saving..." : "Save & Print"}
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  resetForm(billSequence);
+                  toast.info("Form cleared.");
+                  firstFieldRef.current?.focus();
+                }}
+                className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#64748b] bg-[#e9eaed] px-4 text-[12.5px] font-normal text-[#171717] transition-colors hover:bg-white disabled:opacity-60"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      </form>
 
       <QuickNewPartyModal
         open={newPartyOpen}
