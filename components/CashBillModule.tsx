@@ -37,7 +37,7 @@ import {
   buildCashBillEscPosPayload,
   openBrowserCashBillThermalPrint,
 } from "@/lib/thermalPrinter";
-import { PrintIcon, SubMenuIcon } from "@/components/Icons";
+import { PrintIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -72,6 +72,30 @@ function getMonthYearKey(isoDate: string): string {
 
 function formatBillNo(monthKey: string, seq: number): string {
   return `${monthKey}${Math.max(1, seq)}`;
+}
+
+function formatTimeNow(): string {
+  const now = new Date();
+  let h = now.getHours();
+  const m = String(now.getMinutes()).padStart(2, "0");
+  const s = String(now.getSeconds()).padStart(2, "0");
+  const ampm = h >= 12 ? "PM" : "AM";
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${String(h).padStart(2, "0")}:${m}:${s} ${ampm}`;
+}
+
+function formatDateReadable(isoDate: string): string {
+  if (!isoDate) return "—";
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  })
+    .format(new Date(parts[0], parts[1] - 1, parts[2]))
+    .replaceAll(" ", "-");
 }
 
 function roundTwo(n: number): number {
@@ -169,6 +193,21 @@ export function CashBillModule() {
     DEFAULT_INFO_SETTINGS
   );
   const [todayIso, setTodayIso] = useState("");
+  const [liveTime, setLiveTime] = useState("");
+
+  // Print copy checkboxes
+  const [custCopyEnabled, setCustCopyEnabled] = useState(true);
+  const [officeCopyEnabled, setOfficeCopyEnabled] = useState(true);
+
+  // Right-side list filter & selection
+  const [searchFromDate, setSearchFromDate] = useState("");
+  const [searchToDate, setSearchToDate] = useState("");
+  const [statusFilter, setStatusFilter] = useState<
+    "ALL" | "PENDING" | "DELIVERY" | "CASH" | "CREDIT"
+  >("ALL");
+  const [searchCustomerId, setSearchCustomerId] = useState("");
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
+  const [isSearchingList, setIsSearchingList] = useState(false);
 
   // 1. Bill & Customer Details
   const [billMonthKey, setBillMonthKey] = useState("");
@@ -232,6 +271,10 @@ export function CashBillModule() {
     const currentMonthKey = getMonthYearKey(today);
     let active = true;
 
+    const timer = setInterval(() => {
+      if (active) setLiveTime(formatTimeNow());
+    }, 1000);
+
     Promise.all([
       serverGetDocs(
         query(collection(db, "customers"), orderBy("name", "asc")),
@@ -260,6 +303,9 @@ export function CashBillModule() {
           if (!active) return;
 
           setTodayIso(today);
+          setLiveTime(formatTimeNow());
+          setSearchFromDate((prev) => prev || today);
+          setSearchToDate((prev) => prev || today);
           setBillDate((prev) => prev || today);
           setBusinessInfo(bizSettings.info);
 
@@ -305,6 +351,9 @@ export function CashBillModule() {
       .catch((err: unknown) => {
         if (!active) return;
         setTodayIso(today);
+        setLiveTime(formatTimeNow());
+        setSearchFromDate((prev) => prev || today);
+        setSearchToDate((prev) => prev || today);
         setBillDate((prev) => prev || today);
         setBillMonthKey(currentMonthKey);
         setBillSequence(1);
@@ -317,6 +366,7 @@ export function CashBillModule() {
 
     return () => {
       active = false;
+      clearInterval(timer);
     };
   }, [toast]);
 
@@ -618,13 +668,17 @@ export function CashBillModule() {
           createdAtMs: existing?.createdAtMs ?? Date.now(),
         };
 
+        const matchesRange =
+          (!searchFromDate || payloadBase.billDate >= searchFromDate) &&
+          (!searchToDate || payloadBase.billDate <= searchToDate);
         setTodayBills((prev) =>
-          payloadBase.billDate === currentToday
+          payloadBase.billDate === currentToday || matchesRange
             ? prev.map((b) => (b.id === editingBillId ? updatedRecord : b))
             : prev.filter((b) => b.id !== editingBillId)
         );
 
         resetForm(billSequence, getMonthYearKey(currentToday));
+        setSelectedRowId(null);
         toast.success(`Cash Bill ${updatedRecord.billNo} updated.`);
 
         if (shouldPrint) {
@@ -648,7 +702,10 @@ export function CashBillModule() {
           createdAtMs: now.toMillis(),
         };
 
-        if (payloadBase.billDate === currentToday) {
+        const matchesRange =
+          (!searchFromDate || payloadBase.billDate >= searchFromDate) &&
+          (!searchToDate || payloadBase.billDate <= searchToDate);
+        if (payloadBase.billDate === currentToday || matchesRange) {
           setTodayBills((prev) => [newRecord, ...prev]);
         }
 
@@ -739,910 +796,994 @@ export function CashBillModule() {
     focusNextFormControl(target);
   };
 
-  const todaySummary = useMemo(() => {
+  const handleSearchBills = async () => {
+    if (searchFromDate && searchToDate && searchFromDate > searchToDate) {
+      toast.error("From date cannot be later than To date.");
+      return;
+    }
+    setIsSearchingList(true);
+    try {
+      const colRef = collection(db, "cashBills");
+      const q =
+        searchFromDate && searchToDate
+          ? query(
+              colRef,
+              where("billDate", ">=", searchFromDate),
+              where("billDate", "<=", searchToDate),
+              orderBy("billDate", "desc")
+            )
+          : searchFromDate
+            ? query(
+                colRef,
+                where("billDate", ">=", searchFromDate),
+                orderBy("billDate", "desc")
+              )
+            : searchToDate
+              ? query(
+                  colRef,
+                  where("billDate", "<=", searchToDate),
+                  orderBy("billDate", "desc")
+                )
+              : query(colRef, orderBy("billDate", "desc"));
+
+      const snap = await serverGetDocs(q, "cashBills:searchRange");
+      const list = snap.docs
+        .map(mapDocToCashBill)
+        .sort((a, b) => {
+          if (a.billDate !== b.billDate) {
+            return b.billDate.localeCompare(a.billDate);
+          }
+          return b.createdAtMs - a.createdAtMs;
+        });
+      setTodayBills(list);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to search Cash Bills."
+      );
+    } finally {
+      setIsSearchingList(false);
+    }
+  };
+
+  const displayedBills = useMemo(() => {
+    return todayBills.filter((row) => {
+      if (searchCustomerId && row.customerId !== searchCustomerId) return false;
+      if (statusFilter === "PENDING" && row.delivered) return false;
+      if (statusFilter === "DELIVERY" && !row.delivered) return false;
+      if (statusFilter === "CASH" && row.paymentType !== "Cash") return false;
+      if (statusFilter === "CREDIT" && row.paymentType !== "Credit") return false;
+      return true;
+    });
+  }, [searchCustomerId, statusFilter, todayBills]);
+
+  const listSummary = useMemo(() => {
+    let totalPcs = 0;
     let totalFinal = 0;
-    let totalCash = 0;
-    let totalUpi = 0;
-    for (const row of todayBills) {
+    for (const row of displayedBills) {
+      totalPcs += row.noOfItems;
       totalFinal += row.finalAmount;
-      totalCash += row.cashAmount;
-      totalUpi += row.upiAmount;
     }
     return {
+      totalPcs,
       totalFinal: roundTwo(totalFinal),
-      totalCash: roundTwo(totalCash),
-      totalUpi: roundTwo(totalUpi),
     };
-  }, [todayBills]);
+  }, [displayedBills]);
+
+  const discountPercentDisplay = useMemo(() => {
+    if (amounts.grossAmount <= 0 || amounts.cleanDiscount <= 0) return "";
+    return `${roundTwo((amounts.cleanDiscount / amounts.grossAmount) * 100).toFixed(
+      1
+    )}%`;
+  }, [amounts.cleanDiscount, amounts.grossAmount]);
 
   return (
     <>
-      <div className="flex flex-1 flex-col bg-[#fafafa] print:hidden">
-        {/* Secondary Toolbar */}
-        <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-            <Link
-              href="/"
-              className="text-[#6b7280] transition-colors hover:text-[#171717]"
-            >
-              Overview
-            </Link>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="text-[#6b7280]">Transactions</span>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="truncate font-medium text-[#171717]">
-              Cash Bill
+      <div className="flex flex-1 flex-col bg-[#f4f4f6] print:hidden lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+        {/* Top ERP Window Title Bar */}
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+              CASH BILL
             </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={openPrinterModal}
-              className={`hidden cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors sm:inline-flex ${
+              className={`hidden cursor-pointer items-center gap-1.5 rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors sm:inline-flex ${
                 connectedPrinter
                   ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                  : "border-[#e4e4e7] bg-[#fafafa] text-[#52525b] hover:bg-white hover:text-[#171717]"
+                  : "border-white/30 bg-black/15 text-white hover:bg-black/25"
               }`}
             >
-              <PrintIcon className="h-3.5 w-3.5" />
+              <PrintIcon className="h-3 w-3" />
               <span>
                 {connectedPrinter
                   ? `Thermal: ${connectedPrinter.name}`
-                  : "Printer Not Connected"}
+                  : rememberedPrinter
+                    ? `Saved: ${rememberedPrinter.name}`
+                    : "Connect Printer"}
               </span>
             </button>
-            <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-              Bill No:{" "}
-              <span className="font-medium text-[#171717]">{billNo || "..."}</span>
-            </span>
-            <span className="hidden items-center gap-1.5 rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11.5px] font-medium text-[#047857] sm:inline-flex">
-              Today: {todayBills.length}{" "}
-              {todayBills.length === 1 ? "bill" : "bills"}
-            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                resetForm(billSequence, getMonthYearKey(todayIso || getTodayIso()));
+                setSelectedRowId(null);
+                toast.info("New Cash Bill ready.");
+                firstFieldRef.current?.focus();
+              }}
+              className={`inline-flex h-6.5 cursor-pointer items-center rounded border px-3 text-[11.5px] font-medium transition-colors ${
+                !editingBillId
+                  ? "border-[#f5d0a9] bg-white text-[#1e293b] shadow-2xs"
+                  : "border-white/30 bg-white/15 text-white hover:bg-white/25"
+              }`}
+            >
+              Entry
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                const target =
+                  todayBills.find((b) => b.id === selectedRowId) ??
+                  displayedBills[0];
+                if (!target) {
+                  toast.info("No cash bill selected to modify.");
+                  return;
+                }
+                handleStartEdit(target);
+              }}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+            >
+              Modify
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                const target = todayBills.find(
+                  (b) => b.id === (editingBillId ?? selectedRowId)
+                );
+                if (!target) {
+                  toast.info("Select a bill row on the right to delete.");
+                  return;
+                }
+                setDeleteTarget(target);
+              }}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+            >
+              Delete
+            </button>
+            <Link
+              href="/"
+              className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+            >
+              Exit
+            </Link>
           </div>
         </div>
 
-        {/* Main Workspace */}
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSaveBill(false);
-            }}
-            onKeyDown={handleFormKeyDown}
-            className="space-y-4"
-          >
-            {/* Row 1: 1. Bill & Customer Details + 2. Payment Type Options */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-              {/* 1. Bill & Customer Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white lg:col-span-3">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                      <SubMenuIcon name="banknote" className="h-3.5 w-3.5" />
+        {/* Split-Screen Single-Viewport Workspace */}
+        <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12 lg:overflow-hidden">
+          {/* Left Panel: Date/Time + Cash Bill Form Card */}
+          <div className="flex flex-col border-b border-[#cbd5e1] bg-[#f4f4f6] p-2 sm:p-2.5 lg:col-span-7 lg:overflow-hidden lg:border-b-0 lg:border-r">
+            <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-12">
+              {/* Far-left Date / Time & Edit indicator */}
+              <div className="flex flex-row justify-between gap-2 pt-1 text-[11px] text-[#991b1b] sm:col-span-3 sm:flex-col sm:justify-start">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-9 font-medium">Date</span>
+                    <span>:</span>
+                    <span className="font-medium">
+                      {formatDateReadable(billDate || todayIso)}
                     </span>
-                    <h1 className="text-[13.5px] font-medium text-[#171717]">
-                      {editingBillId
-                        ? "Edit Cash Bill"
-                        : "1. Bill & Customer Details"}
-                    </h1>
                   </div>
-                  {editingBillId && (
-                    <span className="rounded border border-[#bfdbfe] bg-[#eff6ff] px-2 py-0.5 text-[11px] font-medium text-[#1d4ed8]">
-                      Editing {billNo}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-9 font-medium">Time</span>
+                    <span>:</span>
+                    <span className="font-medium">{liveTime || "—"}</span>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-bill-no"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Bill No. (Auto · MMYYYY)
-                    </label>
-                    <input
-                      ref={firstFieldRef}
-                      id="cb-bill-no"
-                      type="text"
-                      value={billNo}
-                      readOnly
-                      aria-readonly="true"
-                      placeholder="MMYYYY1"
-                      className="h-8 cursor-not-allowed rounded-md border border-[#e4e4e7] bg-[#f4f4f5] px-2.5 text-[12.5px] font-medium text-[#3f3f46] focus:outline-none"
-                    />
+                {editingBillId && (
+                  <div className="pt-1">
+                    <span className="inline-flex rounded border border-[#bfdbfe] bg-[#eff6ff] px-2 py-0.5 text-[10.5px] font-medium text-[#1d4ed8]">
+                      Editing {billNo}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Framed Cash Bill Entry Card */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveBill(false);
+                }}
+                onKeyDown={handleFormKeyDown}
+                className="flex flex-col justify-between overflow-hidden rounded border border-[#64748b] bg-white shadow-sm sm:col-span-9"
+              >
+                <div>
+                  {/* Gray Header Strip: Bill No. & Date */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#94a3b8] bg-[#c7c9ce]/75 px-3 py-1">
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="cb-bill-no"
+                        className="text-[11.5px] font-medium text-[#171717]"
+                      >
+                        Bill No.
+                      </label>
+                      <input
+                        ref={firstFieldRef}
+                        id="cb-bill-no"
+                        type="text"
+                        value={billNo}
+                        readOnly
+                        aria-readonly="true"
+                        placeholder="MMYYYY1"
+                        className="h-6.5 w-28 cursor-not-allowed rounded-sm border border-[#94a3b8] bg-white px-2 text-center text-[12.5px] font-medium text-[#171717] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        htmlFor="cb-date"
+                        className="text-[11.5px] font-medium text-[#171717]"
+                      >
+                        Date :
+                      </label>
+                      <div className="w-36">
+                        <CustomDatePicker
+                          id="cb-date"
+                          ariaLabel="Cash Bill Date"
+                          value={billDate}
+                          onChange={(d) => void handleBillDateChange(d)}
+                          placeholder="Select date"
+                          compact
+                          disabled={isSaving}
+                        />
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-date"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Date
-                    </label>
-                    <CustomDatePicker
-                      id="cb-date"
-                      ariaLabel="Cash Bill Date"
-                      value={billDate}
-                      onChange={(d) => void handleBillDateChange(d)}
-                      placeholder="Select date"
-                      disabled={isSaving}
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <div className="flex items-center justify-between">
+                  {/* Customer Name, Cell & SEAL */}
+                  <div className="grid grid-cols-1 gap-x-2 gap-y-1 px-3 py-1.5 sm:grid-cols-12">
+                    <div className="flex items-center gap-2 sm:col-span-8">
                       <label
                         htmlFor="cb-customer"
-                        className="text-[11.5px] font-medium text-[#52525b]"
+                        className="w-24 shrink-0 text-[11.5px] font-medium text-[#1e3a8a]"
                       >
                         Customer Name <span className="text-[#dc2626]">*</span>
                       </label>
+                      <div className="min-w-0 flex-1">
+                        <SearchableSelect
+                          id="cb-customer"
+                          ariaLabel="Customer Name"
+                          value={customerId}
+                          onChange={handleCustomerSelect}
+                          options={customerOptions}
+                          placeholder={
+                            isLoading ? "Loading..." : "Select Customer"
+                          }
+                          searchPlaceholder="Search customer..."
+                          emptyMessage="No customers found"
+                          allowClear
+                          compact
+                          disabled={isSaving}
+                        />
+                      </div>
                       <button
                         type="button"
                         onClick={() => setNewPartyOpen(true)}
                         disabled={isSaving}
-                        className="cursor-pointer rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[10.5px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5]"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded border border-[#bbf7d0] bg-[#ecfdf5] px-1.5 text-[10.5px] font-medium text-[#047857] hover:bg-[#d1fae5]"
                       >
-                        + New
+                        +New
                       </button>
                     </div>
-                    <SearchableSelect
-                      id="cb-customer"
-                      ariaLabel="Customer Name"
-                      value={customerId}
-                      onChange={handleCustomerSelect}
-                      options={customerOptions}
-                      placeholder={
-                        isLoading ? "Loading customers..." : "Select Customer"
-                      }
-                      searchPlaceholder="Search customer..."
-                      emptyMessage="No customers found"
-                      allowClear
-                      disabled={isSaving}
-                    />
+
+                    <div className="flex flex-col items-center justify-end sm:col-span-4">
+                      <label
+                        htmlFor="cb-seal"
+                        className="text-[11px] font-medium text-[#1e3a8a]"
+                      >
+                        SEAL
+                      </label>
+                    </div>
+
+                    <div className="flex items-center gap-2 sm:col-span-8">
+                      <label
+                        htmlFor="cb-cell"
+                        className="w-24 shrink-0 text-right text-[11.5px] font-medium text-[#1e3a8a]"
+                      >
+                        Cell:
+                      </label>
+                      <input
+                        id="cb-cell"
+                        type="text"
+                        value={cell}
+                        onChange={(e) => setCell(e.target.value)}
+                        placeholder="Mobile number"
+                        disabled={isSaving}
+                        className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <input
+                        id="cb-seal"
+                        type="text"
+                        value={seal}
+                        onChange={(e) => setSeal(e.target.value)}
+                        placeholder="SEAL"
+                        disabled={isSaving}
+                        className="h-6.5 w-full rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                      />
+                    </div>
                   </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-cell"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Cell
-                    </label>
-                    <input
-                      id="cb-cell"
-                      type="text"
-                      value={cell}
-                      onChange={(e) => setCell(e.target.value)}
-                      placeholder="Mobile number"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <label
-                      htmlFor="cb-seal"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      SEAL
-                    </label>
-                    <input
-                      id="cb-seal"
-                      type="text"
-                      value={seal}
-                      onChange={(e) => setSeal(e.target.value)}
-                      placeholder="Enter SEAL"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 2. Payment Type Options */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    2. Payment Type <span className="text-[#dc2626]">*</span>
-                  </h2>
-                  <span className="text-[10.5px] font-normal text-[#6b7280]">
-                    Required
-                  </span>
-                </div>
-
-                <div className="space-y-2 p-4">
-                  {(
-                    [
-                      { value: "Cash", desc: "Cash transaction" },
-                      { value: "Credit", desc: "Credit transaction" },
-                    ] as const
-                  ).map((opt) => (
-                    <label
-                      key={opt.value}
-                      className={`flex cursor-pointer items-center justify-between rounded-md border px-3 py-2 text-[12px] transition-colors ${
-                        paymentType === opt.value
-                          ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                          : "border-[#e4e4e7] bg-[#fafafa] text-[#27272a] hover:bg-white"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 font-medium">
-                        <input
-                          type="radio"
-                          name="paymentType"
-                          value={opt.value}
-                          checked={paymentType === opt.value}
-                          onChange={() => setPaymentType(opt.value)}
-                          disabled={isSaving}
-                          className="h-3.5 w-3.5 accent-[#18a957]"
-                        />
-                        <span>{opt.value}</span>
-                      </span>
-                      <span className="text-[11px] font-normal text-[#6b7280]">
-                        {opt.desc}
-                      </span>
-                    </label>
-                  ))}
-
-                  <div className="border-t border-[#f0f1f3] pt-2">
-                    <label
-                      className={`flex cursor-pointer items-center justify-between rounded-md border px-3 py-2 text-[12px] transition-colors ${
-                        delivered
-                          ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                          : "border-[#e4e4e7] bg-[#fafafa] text-[#27272a] hover:bg-white"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 font-medium">
-                        <input
-                          type="checkbox"
-                          checked={delivered}
-                          onChange={(e) => setDelivered(e.target.checked)}
-                          disabled={isSaving}
-                          className="h-3.5 w-3.5 rounded accent-[#18a957]"
-                        />
-                        <span>Delivery</span>
-                      </span>
-                      <span className="text-[11px] font-normal text-[#6b7280]">
-                        {delivered ? "Delivered" : "Not Delivered"}
-                      </span>
-                    </label>
-                  </div>
-                </div>
-              </section>
-            </div>
-
-            {/* Row 2: 3. Item Details + 4. Card/Paper Options + 5. Logo Options */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* 3. Item Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    3. Item Details
-                  </h2>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 p-4">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-items"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      No of Items
-                    </label>
-                    <NumberInput
-                      id="cb-items"
-                      allowDecimal={false}
-                      value={noOfItems}
-                      onValueChange={setNoOfItems}
-                      placeholder="Items"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-weight"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Total Weight (g)
-                    </label>
-                    <NumberInput
-                      id="cb-weight"
-                      maxDecimals={3}
-                      value={totalWeight}
-                      onValueChange={setTotalWeight}
-                      placeholder="Weight"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-card-paper"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Card/Paper
-                    </label>
-                    <input
-                      id="cb-card-paper"
-                      type="text"
-                      value={cardOrPaper}
-                      onChange={(e) => setCardOrPaper(e.target.value)}
-                      placeholder="Qty / value"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-logos-item"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      No of Logos
-                    </label>
-                    <NumberInput
-                      id="cb-logos-item"
-                      allowDecimal={false}
-                      value={noOfLogos}
-                      onValueChange={setNoOfLogos}
-                      placeholder="Logos"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 4. Card / Paper Options */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    4. Card / Paper Options
-                  </h2>
-                  <div className="flex items-center gap-3 text-[12px]">
+                  {/* Pink Payment & Delivery Strip: 1 Cash | 2 Credit (No Default) | 3 Delivery Checkbox */}
+                  <div className="flex flex-wrap items-center justify-around gap-3 border-y border-[#e7c7c7] bg-[#fceeee] px-3 py-1.5 text-[12px] font-medium text-[#991b1b]">
                     <label className="flex cursor-pointer items-center gap-1.5">
                       <input
                         type="radio"
-                        name="cardPaperType"
-                        value="Card"
-                        checked={cardPaperType === "Card"}
-                        onChange={() => setCardPaperType("Card")}
+                        name="paymentType"
+                        value="Cash"
+                        checked={paymentType === "Cash"}
+                        onChange={() => setPaymentType("Cash")}
                         disabled={isSaving}
-                        className="h-3.5 w-3.5 accent-[#18a957]"
+                        className="h-3.5 w-3.5 accent-[#991b1b]"
                       />
-                      <span>Card</span>
+                      <span>1 Cash</span>
                     </label>
                     <label className="flex cursor-pointer items-center gap-1.5">
                       <input
                         type="radio"
-                        name="cardPaperType"
-                        value="Paper"
-                        checked={cardPaperType === "Paper"}
-                        onChange={() => setCardPaperType("Paper")}
+                        name="paymentType"
+                        value="Credit"
+                        checked={paymentType === "Credit"}
+                        onChange={() => setPaymentType("Credit")}
                         disabled={isSaving}
-                        className="h-3.5 w-3.5 accent-[#18a957]"
+                        className="h-3.5 w-3.5 accent-[#991b1b]"
                       />
-                      <span>Paper</span>
+                      <span>2 Credit</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={delivered}
+                        onChange={(e) => setDelivered(e.target.checked)}
+                        disabled={isSaving}
+                        className="h-3.5 w-3.5 accent-[#991b1b]"
+                      />
+                      <span>3 Delivery</span>
                     </label>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-pcs-rate"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Pcs Rate
-                    </label>
-                    <NumberInput
-                      id="cb-pcs-rate"
-                      maxDecimals={2}
-                      value={pcsRate}
-                      onValueChange={setPcsRate}
-                      placeholder="Rate"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
+                  {/* Item Details & Rates Block */}
+                  <div className="space-y-1.5 border-b border-[#e2e8f0] px-3 py-1.5">
+                    <div className="grid grid-cols-1 gap-x-2 gap-y-1 sm:grid-cols-12">
+                      <div className="flex items-center gap-1.5 sm:col-span-5">
+                        <label
+                          htmlFor="cb-items"
+                          className="w-20 shrink-0 text-[11px] font-medium text-[#1e3a8a]"
+                        >
+                          No of Items
+                        </label>
+                        <NumberInput
+                          id="cb-items"
+                          allowDecimal={false}
+                          value={noOfItems}
+                          onValueChange={setNoOfItems}
+                          placeholder="Items"
+                          disabled={isSaving}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 sm:col-span-4">
+                        <label
+                          htmlFor="cb-card-paper"
+                          className="shrink-0 text-[11px] font-medium text-[#1e3a8a]"
+                        >
+                          Card/Paper
+                        </label>
+                        <input
+                          id="cb-card-paper"
+                          type="text"
+                          value={cardOrPaper}
+                          onChange={(e) => setCardOrPaper(e.target.value)}
+                          placeholder="0"
+                          disabled={isSaving}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 sm:col-span-3">
+                        <label
+                          htmlFor="cb-logos-item"
+                          className="shrink-0 text-[11px] font-medium text-[#1e3a8a]"
+                        >
+                          No of Logos
+                        </label>
+                        <NumberInput
+                          id="cb-logos-item"
+                          allowDecimal={false}
+                          value={noOfLogos}
+                          onValueChange={setNoOfLogos}
+                          placeholder="0"
+                          disabled={isSaving}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 sm:col-span-5">
+                        <label
+                          htmlFor="cb-weight"
+                          className="w-20 shrink-0 text-[11px] font-medium text-[#1e3a8a]"
+                        >
+                          Total Weight
+                        </label>
+                        <NumberInput
+                          id="cb-weight"
+                          maxDecimals={3}
+                          value={totalWeight}
+                          onValueChange={setTotalWeight}
+                          placeholder="Weight"
+                          disabled={isSaving}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-center gap-4 text-[11.5px] font-medium text-[#171717] sm:col-span-7">
+                        <label className="flex cursor-pointer items-center gap-1">
+                          <input
+                            type="radio"
+                            name="cardPaperType"
+                            value="Card"
+                            checked={cardPaperType === "Card"}
+                            onChange={() => setCardPaperType("Card")}
+                            disabled={isSaving}
+                            className="h-3.5 w-3.5 accent-[#18a957]"
+                          />
+                          <span>Card</span>
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1">
+                          <input
+                            type="radio"
+                            name="cardPaperType"
+                            value="Paper"
+                            checked={cardPaperType === "Paper"}
+                            onChange={() => setCardPaperType("Paper")}
+                            disabled={isSaving}
+                            className="h-3.5 w-3.5 accent-[#18a957]"
+                          />
+                          <span>Paper</span>
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1 text-[#1e3a8a]">
+                          <input
+                            type="checkbox"
+                            checked={logoEnabled}
+                            onChange={(e) => setLogoEnabled(e.target.checked)}
+                            disabled={isSaving}
+                            className="h-3.5 w-3.5 accent-[#18a957]"
+                          />
+                          <span>Logo</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* 4-Column Rates Bar */}
+                    <div className="grid grid-cols-4 gap-1.5">
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="cb-box-no"
+                          className="text-center text-[10.5px] font-medium text-[#1e3a8a]"
+                        >
+                          Box No
+                        </label>
+                        <input
+                          id="cb-box-no"
+                          type="text"
+                          value={boxNo}
+                          onChange={(e) => setBoxNo(e.target.value)}
+                          placeholder="Box"
+                          disabled={isSaving}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="cb-pcs-rate"
+                          className="text-center text-[10.5px] font-medium text-[#1e3a8a]"
+                        >
+                          Pcs Rate
+                        </label>
+                        <NumberInput
+                          id="cb-pcs-rate"
+                          maxDecimals={2}
+                          value={pcsRate}
+                          onValueChange={setPcsRate}
+                          placeholder="0.00"
+                          disabled={isSaving}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="cb-cp-rate"
+                          className="text-center text-[10.5px] font-medium text-[#1e3a8a]"
+                        >
+                          Card/Paper Rate
+                        </label>
+                        <NumberInput
+                          id="cb-cp-rate"
+                          maxDecimals={2}
+                          value={cardPaperRate}
+                          onValueChange={setCardPaperRate}
+                          placeholder="0.00"
+                          disabled={isSaving}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="cb-logo-rate"
+                          className="text-center text-[10.5px] font-medium text-[#1e3a8a]"
+                        >
+                          Logo Rate
+                        </label>
+                        <NumberInput
+                          id="cb-logo-rate"
+                          maxDecimals={2}
+                          value={logoRate}
+                          onValueChange={setLogoRate}
+                          placeholder="0.00"
+                          disabled={isSaving || !logoEnabled}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
+                        />
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-cp-rate"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Card/Paper Rate
-                    </label>
-                    <NumberInput
-                      id="cb-cp-rate"
-                      maxDecimals={2}
-                      value={cardPaperRate}
-                      onValueChange={setCardPaperRate}
-                      placeholder="Rate"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
+                  {/* Color-Coded Amount Stack */}
+                  <div className="mx-auto max-w-[420px] space-y-1 px-3 py-1.5 text-[11.5px]">
+                    <div className="flex items-center gap-2">
+                      <span className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]">
+                        Total Hallmark Amount :
+                      </span>
+                      <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#94a3b8] bg-[#e5e7eb] px-2 font-medium tabular-nums text-[#171717]">
+                        {amounts.totalHallmarkAmount.toFixed(2)}
+                      </div>
+                    </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-box-no"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Box No
-                    </label>
-                    <input
-                      id="cb-box-no"
-                      type="text"
-                      value={boxNo}
-                      onChange={(e) => setBoxNo(e.target.value)}
-                      placeholder="Box no"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
+                    <div className="flex items-center gap-2">
+                      <span className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]">
+                        Total Photo Amount :
+                      </span>
+                      <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#94a3b8] bg-[#e5e7eb] px-2 font-medium tabular-nums text-[#171717]">
+                        {amounts.totalPhotoAmount.toFixed(2)}
+                      </div>
+                    </div>
 
-              {/* 5. Logo Options */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    5. Logo Options
-                  </h2>
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-[#171717]">
-                    <input
-                      id="cb-logo-enabled"
-                      type="checkbox"
-                      checked={logoEnabled}
-                      onChange={(e) => setLogoEnabled(e.target.checked)}
-                      disabled={isSaving}
-                      className="h-3.5 w-3.5 accent-[#18a957]"
-                    />
-                    <span>Logo</span>
-                  </label>
-                </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]">
+                        Total Logo Amount :
+                      </span>
+                      <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#94a3b8] bg-[#e5e7eb] px-2 font-medium tabular-nums text-[#171717]">
+                        {amounts.totalLogoAmount.toFixed(2)}
+                      </div>
+                    </div>
 
-                <div className="grid grid-cols-2 gap-3 p-4">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-logo-rate"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Logo Rate
-                    </label>
-                    <NumberInput
-                      id="cb-logo-rate"
-                      maxDecimals={2}
-                      value={logoRate}
-                      onValueChange={setLogoRate}
-                      placeholder="Logo rate"
-                      disabled={isSaving || !logoEnabled}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5]"
-                    />
-                  </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]">
+                        Gross Amount :
+                      </span>
+                      <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#94a3b8] bg-[#e5e7eb] px-2 font-medium tabular-nums text-[#171717]">
+                        {amounts.grossAmount.toFixed(2)}
+                      </div>
+                    </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-logos-opt"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      No of Logos
-                    </label>
-                    <NumberInput
-                      id="cb-logos-opt"
-                      allowDecimal={false}
-                      value={noOfLogos}
-                      onValueChange={setNoOfLogos}
-                      placeholder="Logos"
-                      disabled={isSaving || !logoEnabled}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5]"
-                    />
-                  </div>
-                </div>
-              </section>
-            </div>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="cb-discount"
+                        className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]"
+                      >
+                        Discount :
+                      </label>
+                      <div className="flex flex-1 items-center gap-1">
+                        <div className="flex h-6 w-14 items-center justify-center rounded-sm border border-[#94a3b8] bg-white px-1 text-[11px] text-[#52525b]">
+                          {discountPercentDisplay || "—"}
+                        </div>
+                        <NumberInput
+                          id="cb-discount"
+                          maxDecimals={2}
+                          value={discount}
+                          onValueChange={(val) => {
+                            setDiscount(val);
+                            setCustomInWords(null);
+                          }}
+                          placeholder="0.00"
+                          disabled={isSaving}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+                    </div>
 
-            {/* Row 3: 8. Additional Details | 7. Payment Details | 6. Amount Details */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* 8. Additional Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    8. Additional Details
-                  </h2>
-                </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]">
+                        Final Amount :
+                      </span>
+                      <div className="flex h-6 flex-1 items-center justify-end rounded-sm border border-[#ca8a04]/50 bg-[#fef9c3] px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                        {amounts.finalAmount.toFixed(2)}
+                      </div>
+                    </div>
 
-                <div className="space-y-3 p-4">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-narration"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Narration
-                    </label>
-                    <textarea
-                      id="cb-narration"
-                      rows={2}
-                      value={narration}
-                      onChange={(e) => setNarration(e.target.value)}
-                      placeholder="Remarks / narration (Shift+Enter for new line)..."
-                      disabled={isSaving}
-                      className="w-full resize-y rounded-md border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="cb-inwords"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      In Words
-                    </label>
-                    <input
-                      id="cb-inwords"
-                      type="text"
-                      value={effectiveInWords}
-                      onChange={(e) => setCustomInWords(e.target.value)}
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 7. Payment Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    7. Payment Details
-                  </h2>
-                </div>
-
-                <div className="space-y-3 p-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1">
+                    <div className="flex items-center gap-2">
                       <label
                         htmlFor="cb-cash-paid"
-                        className="text-[11.5px] font-medium text-[#52525b]"
+                        className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]"
                       >
-                        Cash (Payment Amount)
+                        4 Cash :
                       </label>
                       <NumberInput
                         id="cb-cash-paid"
                         maxDecimals={2}
                         value={cashAmount}
                         onValueChange={setCashAmount}
-                        placeholder="Cash amount"
+                        placeholder="0.00"
                         disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                        className="h-6 flex-1 rounded-sm border border-[#fb923c]/60 bg-[#fed7aa]/55 px-2 text-right text-[12px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#78716c] focus:border-[#18a957] focus:bg-white focus:outline-none"
                       />
                     </div>
 
-                    <div className="flex flex-col gap-1">
+                    <div className="flex items-center gap-2">
                       <label
                         htmlFor="cb-upi-paid"
-                        className="text-[11.5px] font-medium text-[#52525b]"
+                        className="w-40 shrink-0 text-right font-medium text-[#1e3a8a]"
                       >
-                        UPI (Payment Amount)
+                        5 UPI :
                       </label>
                       <NumberInput
                         id="cb-upi-paid"
                         maxDecimals={2}
                         value={upiAmount}
                         onValueChange={setUpiAmount}
-                        placeholder="UPI amount"
+                        placeholder="0.00"
                         disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                        className="h-6 flex-1 rounded-sm border border-[#4ade80]/60 bg-[#bbf7d0]/60 px-2 text-right text-[12px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#6b7280] focus:border-[#18a957] focus:bg-white focus:outline-none"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-[12px]">
-                    <div>
-                      <span className="text-[#6b7280]">Total Paid: </span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {amounts.totalPaid.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-[#6b7280]">Balance: </span>
-                      <span
-                        className={`font-medium ${
-                          amounts.balance > 0
-                            ? "text-[#b45309]"
-                            : "text-[#047857]"
-                        }`}
-                      >
-                        ₹ {amounts.balance.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* 6. Amount Details + Save & Save & Print */}
-              <section className="flex flex-col justify-between rounded-lg border border-[#e6e8eb] bg-white">
-                <div>
-                  <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      6. Amount Details
-                    </h2>
-                  </div>
-
-                  <div className="space-y-2 p-4 text-[12px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">
-                        Total Hallmark Amount
-                      </span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {amounts.totalHallmarkAmount.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">Total Photo Amount</span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {amounts.totalPhotoAmount.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#52525b]">Total Logo Amount</span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {amounts.totalLogoAmount.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between border-t border-[#f0f1f3] pt-2">
-                      <span className="text-[#52525b]">Gross Amount</span>
-                      <span className="font-medium text-[#171717]">
-                        ₹ {amounts.grossAmount.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-4">
+                  {/* Narration & In Words */}
+                  <div className="space-y-1 border-t border-[#e2e8f0] px-3 py-1">
+                    <div className="flex items-center gap-2">
                       <label
-                        htmlFor="cb-discount"
-                        className="text-[#52525b]"
+                        htmlFor="cb-narration"
+                        className="w-16 shrink-0 text-[11px] font-medium text-[#1e3a8a]"
                       >
-                        Discount
+                        Narration
                       </label>
-                      <NumberInput
-                        id="cb-discount"
-                        maxDecimals={2}
-                        value={discount}
-                        onValueChange={(val) => {
-                          setDiscount(val);
-                          setCustomInWords(null);
-                        }}
-                        placeholder="Discount"
+                      <input
+                        id="cb-narration"
+                        type="text"
+                        value={narration}
+                        onChange={(e) => setNarration(e.target.value)}
+                        placeholder="Remarks..."
                         disabled={isSaving}
-                        className="h-7 w-28 rounded-md border border-[#d4d4d8] bg-white px-2 text-right text-[12px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
                       />
                     </div>
-                    <div className="flex items-center justify-between border-t border-[#e6e8eb] pt-2 text-[14px] font-medium text-[#171717]">
-                      <span>Final Amount</span>
-                      <span className="text-[#047857]">
-                        ₹ {amounts.finalAmount.toFixed(2)}
-                      </span>
+
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="cb-inwords"
+                        className="w-16 shrink-0 text-[11px] font-medium text-[#1e3a8a]"
+                      >
+                        In Words :
+                      </label>
+                      <input
+                        id="cb-inwords"
+                        type="text"
+                        value={effectiveInWords}
+                        onChange={(e) => setCustomInWords(e.target.value)}
+                        disabled={isSaving}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#e2e8f0] bg-[#fafafa] px-2 text-[11px] text-[#1e3a8a] focus:border-[#18a957] focus:bg-white focus:outline-none"
+                      />
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-4 py-3">
-                  {editingBillId && (
+                {/* Bottom Action Strip: Cust Copy / Office Copy | Save / Save Print / Reprint / Cancel */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#94a3b8] bg-[#c7c9ce]/75 px-3 py-1.5">
+                  <div className="flex flex-col gap-0.5 text-[11px] font-medium text-[#991b1b]">
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={custCopyEnabled}
+                        onChange={(e) => setCustCopyEnabled(e.target.checked)}
+                        className="h-3 w-3 accent-[#991b1b]"
+                      />
+                      <span>Cust Copy</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={officeCopyEnabled}
+                        onChange={(e) => setOfficeCopyEnabled(e.target.checked)}
+                        className="h-3 w-3 accent-[#991b1b]"
+                      />
+                      <span>Office Copy</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="submit"
+                      disabled={isSaving}
+                      className="inline-flex h-7.5 cursor-pointer items-center justify-center rounded border border-[#14904a] bg-[#18a957] px-4 text-[12px] font-medium text-white shadow-2xs transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                    >
+                      {isSaving
+                        ? "Saving..."
+                        : editingBillId
+                          ? "Update"
+                          : "Save"}
+                    </button>
                     <button
                       type="button"
-                      onClick={handleCancelEdit}
                       disabled={isSaving}
-                      className="inline-flex h-8 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12.5px] font-normal text-[#3f3f46] hover:bg-[#f4f4f5]"
+                      onClick={() => void handleSaveBill(true)}
+                      className="inline-flex h-7.5 cursor-pointer items-center justify-center rounded border border-[#64748b] bg-[#f8fafc] px-3.5 text-[12px] font-medium text-[#171717] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+                    >
+                      Save Print
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() => {
+                        const target =
+                          todayBills.find(
+                            (b) => b.id === (editingBillId ?? selectedRowId)
+                          ) ?? displayedBills[0];
+                        if (!target) {
+                          toast.info("Select a Cash Bill row on the right to reprint.");
+                          return;
+                        }
+                        void initiateThermalPrint(target);
+                      }}
+                      className="inline-flex h-7.5 cursor-pointer items-center justify-center rounded border border-[#64748b] bg-[#e9eaed] px-3 text-[12px] font-normal text-[#171717] transition-colors hover:bg-white disabled:opacity-60"
+                    >
+                      Reprint
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={handleCancelEdit}
+                      className="inline-flex h-7.5 cursor-pointer items-center justify-center rounded border border-[#64748b] bg-[#e9eaed] px-3 text-[12px] font-normal text-[#171717] transition-colors hover:bg-white disabled:opacity-60"
                     >
                       Cancel
                     </button>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={isSaving}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-[#d4d4d8] bg-white px-4 text-[12.5px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5] disabled:opacity-60"
-                  >
-                    {isSaving
-                      ? "Saving..."
-                      : editingBillId
-                        ? "Update"
-                        : "Save"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleSaveBill(true)}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
-                  >
-                    {isSaving
-                      ? "Saving..."
-                      : editingBillId
-                        ? "Update & Print"
-                        : "Save & Print"}
-                  </button>
+                  </div>
                 </div>
-              </section>
+              </form>
             </div>
-          </form>
+          </div>
 
-          {/* Today's Cash Bills List */}
-          <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e6e8eb] bg-white px-4 py-2.5">
-              <div className="flex items-center gap-2 text-[12.5px]">
-                <span className="font-medium text-[#171717]">
-                  Today&apos;s Cash Bills
-                </span>
-                <span className="rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[11px] text-[#52525b]">
-                  {todayIso || "Today"}
-                </span>
-                <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[11px] font-medium text-[#047857]">
-                  {todayBills.length}{" "}
-                  {todayBills.length === 1 ? "bill" : "bills"}
-                </span>
+          {/* Right Panel: Filter Strip + Cash Bills Register Grid + Bottom Totals */}
+          <div className="flex min-h-[280px] flex-col bg-white lg:col-span-5 lg:overflow-hidden">
+            {/* Filter Toolbar */}
+            <div className="space-y-1.5 border-b border-[#cbd5e1] bg-[#f8f9fa] px-2.5 py-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1">
+                  <span className="w-8 text-[11px] font-medium text-[#171717]">
+                    Date :
+                  </span>
+                  <div className="w-[120px]">
+                    <CustomDatePicker
+                      id="cb-search-from"
+                      ariaLabel="Search From Date"
+                      value={searchFromDate}
+                      onChange={setSearchFromDate}
+                      placeholder="From"
+                      compact
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-medium text-[#171717]">
+                    Status
+                  </span>
+                  <div className="w-28">
+                    <SearchableSelect
+                      id="cb-status-filter"
+                      ariaLabel="Status Filter"
+                      value={statusFilter}
+                      onChange={(v) =>
+                        setStatusFilter(
+                          v === "PENDING" ||
+                            v === "DELIVERY" ||
+                            v === "CASH" ||
+                            v === "CREDIT"
+                            ? v
+                            : "ALL"
+                        )
+                      }
+                      options={[
+                        { value: "ALL", label: "ALL" },
+                        { value: "PENDING", label: "PENDING" },
+                        { value: "DELIVERY", label: "DELIVERY" },
+                        { value: "CASH", label: "CASH" },
+                        { value: "CREDIT", label: "CREDIT" },
+                      ]}
+                      compact
+                      advanceOnEnterSelect={false}
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isSearchingList}
+                  onClick={() => void handleSearchBills()}
+                  className="inline-flex h-7 cursor-pointer items-center justify-center rounded border border-[#94a3b8] bg-[#e9eaed] px-3 text-[11.5px] font-medium text-[#171717] hover:bg-white disabled:opacity-60"
+                >
+                  {isSearchingList ? "..." : "Search"}
+                </button>
               </div>
 
-              <div className="flex items-center gap-3 text-[12px] text-[#52525b]">
-                <span>
-                  Cash:{" "}
-                  <span className="font-medium text-[#171717]">
-                    ₹ {todaySummary.totalCash.toFixed(2)}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1">
+                  <span className="w-8 text-[11px] font-medium text-[#171717]">
+                    To :
                   </span>
-                </span>
-                <span>
-                  UPI:{" "}
-                  <span className="font-medium text-[#171717]">
-                    ₹ {todaySummary.totalUpi.toFixed(2)}
+                  <div className="w-[120px]">
+                    <CustomDatePicker
+                      id="cb-search-to"
+                      ariaLabel="Search To Date"
+                      value={searchToDate}
+                      onChange={setSearchToDate}
+                      placeholder="To"
+                      compact
+                    />
+                  </div>
+                </div>
+
+                <div className="flex min-w-0 flex-1 items-center gap-1">
+                  <span className="text-[11px] font-medium text-[#171717]">
+                    Name
                   </span>
-                </span>
-                <span>
-                  Total:{" "}
-                  <span className="font-medium text-[#047857]">
-                    ₹ {todaySummary.totalFinal.toFixed(2)}
-                  </span>
-                </span>
+                  <div className="min-w-[130px] flex-1">
+                    <SearchableSelect
+                      id="cb-search-cust"
+                      ariaLabel="Filter by Customer"
+                      value={searchCustomerId}
+                      onChange={setSearchCustomerId}
+                      options={customerOptions}
+                      placeholder="All Customers"
+                      searchPlaceholder="Search customer..."
+                      allowClear
+                      compact
+                      advanceOnEnterSelect={false}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[920px] border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                    <th className="w-12 px-4 py-2 text-[11.5px] font-medium text-[#8b8d94]">
-                      #
+            {/* Sky-Blue Table Header + Slate-Gray Canvas */}
+            <div className="flex-1 overflow-auto bg-[#949aa4]/45">
+              <table className="w-full min-w-[560px] border-collapse text-left">
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-[#6ba1c7] bg-gradient-to-b from-[#9bd0ef] to-[#7cbbe3] text-[11.5px] font-medium text-[#142d4c]">
+                    <th className="w-10 border-r border-[#6ba1c7]/70 px-2 py-1.5">
+                      SNo
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Bill No.
+                    <th className="border-r border-[#6ba1c7]/70 px-2 py-1.5">
+                      Entry
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Customer Name
+                    <th className="border-r border-[#6ba1c7]/70 px-2 py-1.5">
+                      Date
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Cell / SEAL
+                    <th className="border-r border-[#6ba1c7]/70 px-2 py-1.5">
+                      CustName
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Type
+                    <th className="border-r border-[#6ba1c7]/70 px-2 py-1.5">
+                      BoxNo
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Items / Wt
+                    <th className="border-r border-[#6ba1c7]/70 px-2 py-1.5 text-right">
+                      T.Pcs
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Gross
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
+                    <th className="border-r border-[#6ba1c7]/70 px-2 py-1.5 text-right">
                       Final Amt
                     </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Cash / UPI
-                    </th>
-                    <th className="w-28 border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Action
-                    </th>
+                    <th className="w-20 px-2 py-1.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {isLoading ? (
+                  {isLoading || isSearchingList ? (
                     Array.from({ length: 4 }).map((_, idx) => (
                       <tr
                         key={`cb-skel-${idx}`}
-                        className="border-b border-[#f0f1f3] last:border-b-0"
+                        className="border-b border-[#cbd5e1] bg-white"
                       >
-                        <td className="px-4 py-2.5 text-[12px] text-[#a1a1aa]">
+                        <td className="border-r border-[#cbd5e1] bg-[#d8eefb]/60 px-2 py-1.5 text-[11px] text-[#64748b]">
                           {idx + 1}
                         </td>
-                        {Array.from({ length: 9 }).map((__, colIdx) => (
+                        {Array.from({ length: 7 }).map((__, colIdx) => (
                           <td
                             key={`cb-skel-${idx}-${colIdx}`}
-                            className="border-l border-[#f4f4f6] px-3 py-2.5"
+                            className="border-r border-[#cbd5e1] px-2 py-1.5"
                           >
-                            <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
+                            <div className="h-3 w-12 rounded bg-[#e2e8f0]" />
                           </td>
                         ))}
                       </tr>
                     ))
-                  ) : todayBills.length === 0 ? (
-                    <tr>
+                  ) : displayedBills.length === 0 ? (
+                    <tr className="bg-white/90">
                       <td
-                        colSpan={10}
-                        className="px-4 py-8 text-center text-[12.5px] text-[#8b8d94]"
+                        colSpan={8}
+                        className="border-b border-[#cbd5e1] px-3 py-5 text-center text-[12px] text-[#64748b]"
                       >
-                        No cash bills recorded for today yet.
+                        No cash bills match this filter.
                       </td>
                     </tr>
                   ) : (
-                    todayBills.map((row, idx) => (
+                    displayedBills.map((row, idx) => (
                       <tr
                         key={row.id}
-                        className={`border-b border-[#f0f1f3] transition-colors last:border-b-0 ${
-                          editingBillId === row.id
-                            ? "bg-[#eff6ff]/60"
-                            : "hover:bg-[#fafafa]"
+                        onClick={() => setSelectedRowId(row.id)}
+                        className={`cursor-pointer border-b border-[#cbd5e1] transition-colors ${
+                          editingBillId === row.id || selectedRowId === row.id
+                            ? "bg-[#eff6ff]"
+                            : "bg-white hover:bg-[#f8fafc]"
                         }`}
                       >
-                        <td className="px-4 py-2.5 text-[12px] text-[#8b8d94]">
+                        <td className="border-r border-[#cbd5e1] bg-[#d8eefb]/65 px-2 py-1 text-[11px] font-medium text-[#334155]">
                           {idx + 1}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
-                          {row.billNo}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
-                          {row.customerName}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                          <div>{row.cell || "—"}</div>
-                          {row.seal && (
-                            <div className="text-[11px] text-[#8b8d94]">
-                              SEAL: {row.seal}
-                            </div>
-                          )}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="inline-flex rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[#3f3f46]">
-                              {row.paymentType}
-                            </span>
-                            <span
-                              className={`inline-flex rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${
-                                row.delivered
-                                  ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                                  : "border-[#e4e4e7] bg-white text-[#71717a]"
-                              }`}
-                            >
-                              {row.delivered ? "Delivered" : "Not Delivered"}
-                            </span>
+                        <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] font-medium text-[#171717]">
+                          <div>{row.billNo}</div>
+                          <div className="text-[10px] font-normal text-[#64748b]">
+                            {row.paymentType}
+                            {row.delivered ? " · Del" : ""}
                           </div>
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] text-[#3f3f46]">
-                          <div>{row.noOfItems} pcs</div>
-                          <div className="text-[11px] text-[#8b8d94]">
-                            {row.totalWeight.toFixed(3)} g
+                        <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] text-[#334155]">
+                          {formatDateReadable(row.billDate)}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] font-medium text-[#171717]">
+                          <div className="max-w-[130px] truncate">
+                            {row.customerName}
                           </div>
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] text-[#3f3f46]">
-                          ₹ {row.grossAmount.toFixed(2)}
+                        <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] text-[#334155]">
+                          {row.boxNo || "—"}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12.5px] font-medium text-[#047857]">
-                          ₹ {row.finalAmount.toFixed(2)}
+                        <td className="border-r border-[#cbd5e1] px-2 py-1 text-right text-[11.5px] tabular-nums text-[#171717]">
+                          {row.noOfItems}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[11.5px] text-[#52525b]">
-                          <div>Cash: ₹ {row.cashAmount.toFixed(2)}</div>
-                          <div>UPI: ₹ {row.upiAmount.toFixed(2)}</div>
+                        <td className="border-r border-[#cbd5e1] bg-[#ecfdf5]/65 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#047857]">
+                          {row.finalAmount.toFixed(2)}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td
+                          className="px-1.5 py-0.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center justify-end gap-1">
                             <button
                               type="button"
                               onClick={() => void initiateThermalPrint(row)}
                               title={`Print ${row.billNo} (Customer & Office slips)`}
                               aria-label={`Print ${row.billNo}`}
-                              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857] transition-colors hover:bg-[#d1fae5]"
+                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857] hover:bg-[#d1fae5]"
                             >
-                              <PrintIcon className="h-3.5 w-3.5" />
+                              <PrintIcon className="h-3 w-3" />
                             </button>
                             <EditActionButton
                               onClick={() => handleStartEdit(row)}
@@ -1660,8 +1801,38 @@ export function CashBillModule() {
                 </tbody>
               </table>
             </div>
-          </section>
-        </main>
+
+            {/* Bottom Cream Totals Footer: Logo Rate / Total Pcs / Final Amt */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#cbd5e1] bg-[#fefce8] px-3 py-1.5">
+              <div className="text-[11.5px] font-medium text-[#1e3a8a]">
+                Logo Rate ·{" "}
+                <span className="font-normal text-[#52525b]">
+                  {displayedBills.length}{" "}
+                  {displayedBills.length === 1 ? "bill" : "bills"}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="flex flex-col items-center">
+                  <span className="text-[10.5px] font-medium text-[#1e3a8a]">
+                    Total Pcs
+                  </span>
+                  <div className="flex h-6.5 w-20 items-center justify-center rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] font-medium tabular-nums text-[#171717]">
+                    {listSummary.totalPcs}
+                  </div>
+                </div>
+                <div className="flex flex-col items-center">
+                  <span className="text-[10.5px] font-medium text-[#1e3a8a]">
+                    Final Amt
+                  </span>
+                  <div className="flex h-6.5 w-24 items-center justify-center rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] font-medium tabular-nums text-[#171717]">
+                    {listSummary.totalFinal.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <QuickNewPartyModal
