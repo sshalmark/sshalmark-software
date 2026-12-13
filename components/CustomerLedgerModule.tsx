@@ -575,6 +575,7 @@ export function CustomerLedgerModule({
   const [receiptCount, setReceiptCount] = useState(0);
   const [billStatusFilter, setBillStatusFilter] =
     useState<BillStatusFilter>("All");
+  const [viewTab, setViewTab] = useState<"statement" | "bills">("statement");
   const [isLoadingCustomers, setIsLoadingCustomers] = useState(true);
   const [isLoadingLedger, setIsLoadingLedger] = useState(false);
 
@@ -769,152 +770,152 @@ export function CustomerLedgerModule({
     [customers, ledgerId]
   );
 
+  const quickBillSummary = useMemo(() => {
+    let billed = 0;
+    let paid = 0;
+    let pending = 0;
+    let paidCount = 0;
+    let partialCount = 0;
+    let unpaidCount = 0;
+    for (const b of customerBills) {
+      billed += b.billAmount;
+      paid += b.paidAmount;
+      pending += b.pendingAmount;
+      if (b.status === "Paid") paidCount += 1;
+      else if (b.status === "Partial") partialCount += 1;
+      else unpaidCount += 1;
+    }
+    return {
+      billed: roundTwo(billed),
+      paid: roundTwo(paid),
+      pending: roundTwo(pending),
+      paidCount,
+      partialCount,
+      unpaidCount,
+    };
+  }, [customerBills]);
+
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa] print:bg-white">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4 print:hidden">
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-          <Link
-            href="/"
-            className="text-[#6b7280] transition-colors hover:text-[#171717]"
-          >
-            Overview
-          </Link>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">CRM</span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="truncate font-medium text-[#171717]">
-            {pageTitle}
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+      {/* Top ERP Window Title Bar with From / To Pickers */}
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 py-1 text-white print:hidden">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            {isCashCustomerMode ? "CASH CUSTOMER LEDGER" : "LEDGER"}
+          </span>
+          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 md:inline-block">
+            {isCashCustomerMode ? "Cash Bills & Collections" : "All Bills & Receipts"}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            Entries:{" "}
-            <span className="font-medium text-[#171717]">
-              {displayRows.length}
-            </span>
-          </span>
+        {/* Center Date Filters inside Orange Header Bar */}
+        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="cl-from" className="font-normal text-white/95">
+              From :
+            </label>
+            <div className="w-36 text-[#171717]">
+              <CustomDatePicker
+                id="cl-from"
+                ariaLabel="From Date"
+                value={fromDate}
+                onChange={(val) => {
+                  if (val && toDate && val > toDate) {
+                    toast.error("From date cannot be later than To date.");
+                    return;
+                  }
+                  setFromDate(val);
+                }}
+                placeholder="From date"
+                compact
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="cl-to" className="font-normal text-white/95">
+              To :
+            </label>
+            <div className="w-36 text-[#171717]">
+              <CustomDatePicker
+                id="cl-to"
+                ariaLabel="To Date"
+                value={toDate}
+                onChange={(val) => {
+                  if (fromDate && val && fromDate > val) {
+                    toast.error("To date cannot be earlier than From date.");
+                    return;
+                  }
+                  setToDate(val);
+                }}
+                placeholder="To date"
+                compact
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleShow}
+            disabled={isLoadingLedger}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-3 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isLoadingLedger ? "Loading..." : "Show"}
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
             disabled={!ledgerId}
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] font-medium text-[#27272a] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <PrintIcon className="h-3.5 w-3.5 text-[#52525b]" />
+            <PrintIcon className="h-3 w-3" />
             <span>Print</span>
           </button>
           <Link
-            href="/crm/receipt"
-            className="inline-flex h-7 items-center rounded-md bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a]"
+            href="/"
+            className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
           >
-            + New Receipt
+            Exit
           </Link>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5 print:p-0">
-        {/* Print-only Header */}
-        <div className="hidden border-b border-[#171717] pb-2 print:block">
-          <div className="flex items-center justify-between">
-            <h1 className="text-[16px] font-medium text-[#171717]">
-              SS Halmark — {pageTitle}
-            </h1>
-            <span className="text-[11.5px] text-[#52525b]">
-              {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
-            </span>
-          </div>
-          <div className="mt-1 flex items-center justify-between text-[11px] text-[#52525b]">
-            <span>
-              {isCashCustomerMode ? "" : `Group: ${groupName} · `}Ledger:{" "}
-              {selectedCustomer?.name ?? "—"}
-            </span>
-            <span>Opening Amt: {formatBalanceWithTag(openingAmt)}</span>
-          </div>
+      {/* Print-only Header */}
+      <div className="hidden border-b border-[#171717] pb-2 print:block">
+        <div className="flex items-center justify-between">
+          <h1 className="text-[16px] font-medium text-[#171717]">
+            SS Halmark — {pageTitle}
+          </h1>
+          <span className="text-[11.5px] text-[#52525b]">
+            {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
+          </span>
         </div>
+        <div className="mt-1 flex items-center justify-between text-[11px] text-[#52525b]">
+          <span>
+            {isCashCustomerMode ? "" : `Group: ${groupName} · `}Ledger:{" "}
+            {selectedCustomer?.name ?? "—"}
+          </span>
+          <span>Opening Amt: {formatBalanceWithTag(openingAmt)}</span>
+        </div>
+      </div>
 
-        {/* Filter & Selection Panel */}
-        <section className="rounded-lg border border-[#e6e8eb] bg-white p-4 print:hidden">
-          {/* Date Range + Show Row */}
-          <div className="mb-3 flex flex-col gap-3 border-b border-[#f0f1f3] pb-3 sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                <SubMenuIcon name="bookOpen" className="h-3.5 w-3.5" />
-              </span>
-              <h1 className="text-[13.5px] font-medium text-[#171717]">
-                {pageTitle}
-              </h1>
-            </div>
-
-            <div className="flex flex-wrap items-end gap-2.5">
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cl-from"
-                  className="text-[11px] font-medium text-[#52525b]"
-                >
-                  From
-                </label>
-                <CustomDatePicker
-                  id="cl-from"
-                  ariaLabel="From Date"
-                  value={fromDate}
-                  onChange={(val) => {
-                    if (val && toDate && val > toDate) {
-                      toast.error("From date cannot be later than To date.");
-                      return;
-                    }
-                    setFromDate(val);
-                  }}
-                  placeholder="From date"
-                  className="w-40"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cl-to"
-                  className="text-[11px] font-medium text-[#52525b]"
-                >
-                  To
-                </label>
-                <CustomDatePicker
-                  id="cl-to"
-                  ariaLabel="To Date"
-                  value={toDate}
-                  onChange={(val) => {
-                    if (fromDate && val && fromDate > val) {
-                      toast.error("To date cannot be earlier than From date.");
-                      return;
-                    }
-                    setToDate(val);
-                  }}
-                  placeholder="To date"
-                  className="w-40"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={handleShow}
-                disabled={isLoadingLedger}
-                className="inline-flex h-8 cursor-pointer items-center rounded-md bg-[#18a957] px-4 text-[12px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+      {/* Centered Single-Viewport ERP Panel */}
+      <div className="mx-auto my-2 flex min-h-0 w-full max-w-[1060px] flex-1 flex-col overflow-hidden border border-[#64748b] bg-white shadow-xs print:my-0 print:max-w-none print:overflow-visible print:border-[#d4d4d8]">
+      {/* Filter & Quick Analytics Strip */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-[#cbd5e1] bg-white px-4 py-2 print:hidden">
+        {/* Left Stacked Selectors: Group Name & Ledger Name */}
+        <div className="flex flex-col gap-1.5 sm:min-w-[340px]">
+          {!isCashCustomerMode && (
+            <div className="flex items-center gap-3">
+              <label
+                htmlFor="cl-group"
+                className="w-24 shrink-0 text-[12px] font-medium text-[#171717]"
               >
-                {isLoadingLedger ? "Loading..." : "Show"}
-              </button>
-            </div>
-          </div>
-
-          {/* Group Name (only in Customer Ledger), Ledger Name, Opening Amt */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {!isCashCustomerMode && (
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="cl-group"
-                  className="text-[11.5px] font-medium text-[#52525b]"
-                >
-                  Group Name
-                </label>
+                Group Name
+              </label>
+              <div className="min-w-0 flex-1">
                 <SearchableSelect
                   id="cl-group"
                   ariaLabel="Group Name"
@@ -923,22 +924,22 @@ export function CustomerLedgerModule({
                   options={groupOptions}
                   placeholder="Select Group"
                   searchPlaceholder="Search group..."
+                  compact
+                  triggerClassName="bg-[#e0fbfc] rounded-xs border-[#94a3b8]"
                   advanceOnEnterSelect={false}
                 />
               </div>
-            )}
+            </div>
+          )}
 
-            <div
-              className={`flex flex-col gap-1 ${
-                isCashCustomerMode ? "lg:col-span-3" : "lg:col-span-2"
-              }`}
+          <div className="flex items-center gap-3">
+            <label
+              htmlFor="cl-ledger"
+              className="w-24 shrink-0 text-[12px] font-medium text-[#171717]"
             >
-              <label
-                htmlFor="cl-ledger"
-                className="text-[11.5px] font-medium text-[#52525b]"
-              >
-                Ledger Name
-              </label>
+              Ledger Name
+            </label>
+            <div className="min-w-0 flex-1">
               <SearchableSelect
                 id="cl-ledger"
                 ariaLabel="Ledger Name"
@@ -948,86 +949,141 @@ export function CustomerLedgerModule({
                 placeholder={
                   isLoadingCustomers
                     ? "Loading customers..."
-                    : "Select Customer / Ledger Name"
+                    : "Select Customer / Ledger"
                 }
                 searchPlaceholder="Search customer name..."
                 emptyMessage="No customers found"
                 allowClear
+                compact
+                triggerClassName="bg-[#e0fbfc] rounded-xs border-[#94a3b8]"
                 advanceOnEnterSelect={false}
               />
             </div>
-
-            <div className="flex flex-col gap-1">
-              <span className="text-[11.5px] font-medium text-[#52525b]">
-                Opening Amt :
-              </span>
-              <div className="flex h-8 items-center justify-between rounded-md border border-[#e4e4e7] bg-[#fafafa] px-3 text-[12.5px]">
-                <span className="text-[#6b7280]">Opening</span>
-                <span className="font-medium text-[#171717]">
-                  {ledgerId ? `₹ ${formatBalanceWithTag(openingAmt)}` : "—"}
-                </span>
-              </div>
-            </div>
           </div>
-        </section>
+        </div>
 
-        {/* Customer Analytics & Bills Paid / Not Paid Overview */}
-        {ledgerId && (
-          <>
-            <CustomerAnalyticsSection
-              bills={customerBills}
-              totalDiscount={totalDiscountAllowed}
-              receiptCount={receiptCount}
-              closingBalance={closingBalance}
-              isLoading={isLoadingLedger}
-            />
+        {/* Middle: Opening Amt */}
+        <div className="flex items-center gap-2 text-[12px]">
+          <span className="font-medium text-[#171717]">Opening Amt :</span>
+          <span className="min-w-[90px] font-medium tabular-nums text-[#1e3a8a]">
+            {ledgerId ? `₹ ${formatBalanceWithTag(openingAmt)}` : "—"}
+          </span>
+        </div>
 
-            <CustomerBillsStatusSection
-              bills={customerBills}
-              statusFilter={billStatusFilter}
-              onFilterChange={setBillStatusFilter}
-              isLoading={isLoadingLedger}
-            />
-          </>
-        )}
+        {/* Right: Statement vs Bills & Analytics Switch + Compact Status Counters */}
+        <div className="flex flex-wrap items-center gap-2">
+          {ledgerId && (
+            <div className="hidden items-center gap-1.5 text-[11px] xl:flex">
+              <span className="rounded border border-[#e2e8f0] bg-[#f8fafc] px-2 py-0.5 text-[#334155]">
+                Billed:{" "}
+                <span className="font-medium text-[#171717]">
+                  ₹{quickBillSummary.billed.toFixed(0)}
+                </span>
+              </span>
+              <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[#047857]">
+                Paid ({quickBillSummary.paidCount}): ₹
+                {quickBillSummary.paid.toFixed(0)}
+              </span>
+              <span className="rounded border border-[#fecaca] bg-[#fef2f2] px-2 py-0.5 text-[#b91c1c]">
+                Due ({quickBillSummary.partialCount + quickBillSummary.unpaidCount}
+                ): ₹{quickBillSummary.pending.toFixed(0)}
+              </span>
+            </div>
+          )}
 
-        {/* Ledger Statement Table */}
-        <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
-          <div className="flex-1 overflow-x-auto">
-            <table className="w-full min-w-[860px] border-collapse text-left">
-              <thead>
+          <div className="inline-flex rounded border border-[#cbd5e1] bg-[#f1f5f9] p-0.5 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setViewTab("statement")}
+              className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
+                viewTab === "statement"
+                  ? "bg-white font-medium text-[#171717] shadow-2xs"
+                  : "font-normal text-[#64748b] hover:text-[#171717]"
+              }`}
+            >
+              Cash Statement ({displayRows.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab("bills")}
+              className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
+                viewTab === "bills"
+                  ? "bg-white font-medium text-[#171717] shadow-2xs"
+                  : "font-normal text-[#64748b] hover:text-[#171717]"
+              }`}
+            >
+              Bills &amp; Analytics ({customerBills.length})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Single-Viewport Workspace Container */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-b border-[#64748b] bg-[#9ca3af] print:mt-2 print:overflow-visible print:border-[#d4d4d8] print:bg-white">
+        {viewTab === "bills" ? (
+          <div className="min-h-0 flex-1 space-y-3 overflow-auto bg-[#f8fafc] p-3 print:overflow-visible">
+            {!ledgerId ? (
+              <div className="flex h-full items-center justify-center rounded border border-[#e2e8f0] bg-white py-12 text-[12.5px] text-[#64748b]">
+                Select a Ledger Name above to inspect Customer Analytics and
+                Paid / Partial / Not Paid bills.
+              </div>
+            ) : (
+              <>
+                <CustomerAnalyticsSection
+                  bills={customerBills}
+                  totalDiscount={totalDiscountAllowed}
+                  receiptCount={receiptCount}
+                  closingBalance={closingBalance}
+                  isLoading={isLoadingLedger}
+                />
+                <CustomerBillsStatusSection
+                  bills={customerBills}
+                  statusFilter={billStatusFilter}
+                  onFilterChange={setBillStatusFilter}
+                  isLoading={isLoadingLedger}
+                />
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-auto print:overflow-visible">
+            <table className="w-full min-w-[840px] border-collapse bg-white text-left">
+              <thead className="sticky top-0 z-10">
                 {/* Grouped "Cash" header spanning C.JAMA, C.KHARCHU, BALANCE */}
-                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                  <th colSpan={4} className="px-4 py-1.5" />
+                <tr className="bg-white">
+                  <th
+                    colSpan={4}
+                    className="border-b border-[#64748b] bg-white px-3 py-1"
+                  />
                   <th
                     colSpan={3}
-                    className="border-l border-[#cffafe] bg-[#ecfeff] px-3 py-1.5 text-center text-[12px] font-medium text-[#155e75]"
+                    className="border border-[#64748b] bg-[#cdfaf8] px-3 py-1 text-center text-[12px] font-medium text-[#0f172a]"
                   >
                     Cash
                   </th>
                 </tr>
 
-                {/* Main Column Headers */}
-                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                  <th className="w-16 px-4 py-2 text-[11.5px] font-medium text-[#8b8d94]">
+                {/* Main Sky-Blue Column Headers */}
+                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
+                  <th className="w-14 border-r border-[#94a3b8] px-2 py-1.5 text-[11.5px] font-medium">
                     SNO
                   </th>
-                  <th className="w-32 border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
                     DATE
                   </th>
-                  <th className="w-32 border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
                     ENTRY NO
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="min-w-[220px] border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
                     PARTICULARS
                   </th>
-                  <th className="w-36 border-l border-[#cffafe] bg-[#ecfeff]/80 px-3 py-2 text-right text-[12px] font-medium text-[#155e75]">
+                  <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
                     C.JAMA
                   </th>
-                  <th className="w-36 border-l border-[#cffafe] bg-[#ecfeff]/80 px-3 py-2 text-right text-[12px] font-medium text-[#155e75]">
+                  <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
                     C.KHARCHU
                   </th>
-                  <th className="w-40 border-l border-[#fde68a] bg-[#fefce8] px-3 py-2 text-right text-[12px] font-medium text-[#854d0e]">
+                  <th className="w-36 px-2.5 py-1.5 text-right text-[11.5px] font-medium">
                     BALANCE
                   </th>
                 </tr>
@@ -1038,116 +1094,144 @@ export function CustomerLedgerModule({
                   Array.from({ length: 6 }).map((_, idx) => (
                     <tr
                       key={`cl-skel-${idx}`}
-                      className="border-b border-[#f0f1f3] last:border-b-0"
+                      className="border-b border-[#cbd5e1] bg-white"
                     >
-                      <td className="px-4 py-2.5 text-[12px] text-[#a1a1aa]">
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-1.5 text-[11.5px] text-[#334155]">
                         {idx + 1}
                       </td>
-                      {Array.from({ length: 6 }).map((__, colIdx) => (
-                        <td
-                          key={`cl-skel-${idx}-${colIdx}`}
-                          className="border-l border-[#f4f4f6] px-3 py-2.5"
-                        >
-                          <div className="h-3.5 w-24 rounded bg-[#f4f4f5]" />
-                        </td>
-                      ))}
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-20 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-14 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-40 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-1.5" />
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-1.5" />
+                      <td className="bg-[#fef9c3]/80 px-2.5 py-1.5" />
                     </tr>
                   ))
                 ) : !ledgerId ? (
-                  <tr>
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2" />
                     <td
-                      colSpan={7}
-                      className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
+                      colSpan={3}
+                      className="border-r border-[#cbd5e1] px-3 py-2 text-[12px] text-[#64748b]"
                     >
-                      Select a Ledger Name above to view chronological debit, credit, and running balance entries.
+                      Select a Ledger Name above to view chronological debit,
+                      credit, and running balance entries.
                     </td>
+                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
+                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
+                    <td className="bg-[#fef9c3]/80 px-2.5 py-2" />
                   </tr>
                 ) : displayRows.length === 0 ? (
-                  <tr>
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2" />
                     <td
-                      colSpan={7}
-                      className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
+                      colSpan={3}
+                      className="border-r border-[#cbd5e1] px-3 py-2 text-[12px] text-[#64748b]"
                     >
-                      No transactions found for {selectedCustomer?.name ?? "this customer"} between {formatDateReadable(fromDate)} and {formatDateReadable(toDate)}.
+                      No transactions found for{" "}
+                      {selectedCustomer?.name ?? "this customer"} between{" "}
+                      {formatDateReadable(fromDate)} and{" "}
+                      {formatDateReadable(toDate)}.
                     </td>
+                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
+                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
+                    <td className="bg-[#fef9c3]/80 px-2.5 py-2" />
                   </tr>
                 ) : (
                   displayRows.map((row, idx) => (
                     <tr
                       key={row.id}
-                      className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
                     >
-                      <td className="px-4 py-2 text-[12px] text-[#8b8d94]">
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1.5 text-[12px] text-[#334155]">
                         {idx + 1}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12px] text-[#3f3f46]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#334155]">
                         {formatDateReadable(row.date)}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12.5px] font-medium text-[#171717]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] font-medium text-[#171717]">
                         {row.entryNo || "—"}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12.5px] text-[#27272a]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#171717]">
                         {row.particulars}
                       </td>
-                      <td className="border-l border-[#cffafe] bg-[#ecfeff]/45 px-3 py-2 text-right text-[12.5px] font-medium text-[#047857]">
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#047857]">
                         {row.jama > 0 ? row.jama.toFixed(2) : ""}
                       </td>
-                      <td className="border-l border-[#cffafe] bg-[#ecfeff]/45 px-3 py-2 text-right text-[12.5px] font-medium text-[#155e75]">
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#155e75]">
                         {row.kharchu > 0 ? row.kharchu.toFixed(2) : ""}
                       </td>
-                      <td className="border-l border-[#fde68a] bg-[#fefce8]/75 px-3 py-2 text-right text-[12.5px] font-medium text-[#171717]">
+                      <td className="bg-[#fef9c3]/85 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#171717]">
                         {formatBalanceWithTag(row.balance)}
                       </td>
                     </tr>
                   ))
                 )}
               </tbody>
-
-              {/* Total & Balance Footer Rows matching screenshot */}
-              <tfoot>
-                <tr className="border-t border-[#e6e8eb] bg-[#fafafa] font-medium">
-                  <td colSpan={3} rowSpan={2} className="px-4 py-2.5 align-middle print:hidden">
-                    <button
-                      type="button"
-                      onClick={handleReset}
-                      className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12px] font-normal text-[#3f3f46] hover:bg-[#f4f4f5]"
-                    >
-                      Reset
-                    </button>
-                  </td>
-                  <td
-                    colSpan={3}
-                    rowSpan={2}
-                    className="hidden px-4 py-2.5 print:table-cell"
-                  />
-                  <td className="px-3 py-2 text-right text-[12px] font-medium text-[#52525b]">
-                    Total :
-                  </td>
-                  <td className="border-l border-[#cffafe] bg-[#ecfeff] px-3 py-2 text-right text-[12.5px] font-medium text-[#047857]">
-                    {totalJama.toFixed(2)}
-                  </td>
-                  <td className="border-l border-[#cffafe] bg-[#ecfeff] px-3 py-2 text-right text-[12.5px] font-medium text-[#155e75]">
-                    {totalKharchu.toFixed(2)}
-                  </td>
-                  <td className="border-l border-[#f0f1f3] px-3 py-2" />
-                </tr>
-                <tr className="border-t border-[#f0f1f3] bg-[#fafafa] font-medium">
-                  <td className="px-3 py-2 text-right text-[12px] font-medium text-[#52525b]">
-                    Balance :
-                  </td>
-                  <td
-                    colSpan={2}
-                    className="border-l border-[#fde68a] bg-[#fefce8] px-3 py-2 text-right text-[13px] font-medium text-[#171717]"
-                  >
-                    ₹ {formatBalanceWithTag(closingBalance)}
-                  </td>
-                  <td className="border-l border-[#f0f1f3] px-3 py-2" />
-                </tr>
-              </tfoot>
             </table>
           </div>
-        </section>
-      </main>
+        )}
+      </div>
+
+      {/* Bottom Total & Closing Balance Footer Strip */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 bg-white px-6 py-2 print:border-t print:border-[#d4d4d8]">
+        <div className="flex items-center gap-2 print:hidden">
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex h-7 min-w-[96px] cursor-pointer items-center justify-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[12px] font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0]"
+          >
+            Cancel
+          </button>
+          <Link
+            href={isCashCustomerMode ? "/transactions/cash-receipts" : "/crm/receipt"}
+            className="inline-flex h-7 items-center rounded-sm border border-[#18a957]/40 bg-[#ecfdf5] px-3 text-[11.5px] font-medium text-[#047857] hover:bg-[#d1fae5]"
+          >
+            {isCashCustomerMode ? "+ New Cash Receipt" : "+ New Receipt"}
+          </Link>
+        </div>
+
+        <div className="ml-auto flex flex-col gap-1.5">
+          {/* Row 1: ➔ Total : [C.JAMA] [C.KHARCHU] */}
+          <div className="flex items-center gap-2">
+            <span className="w-24 text-right text-[12px] font-medium text-[#b91c1c]">
+              &#10132; Total :
+            </span>
+            <div
+              title="Total C.Jama"
+              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#047857]"
+            >
+              {ledgerId ? totalJama.toFixed(2) : ""}
+            </div>
+            <div
+              title="Total C.Kharchu"
+              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#155e75]"
+            >
+              {ledgerId ? totalKharchu.toFixed(2) : ""}
+            </div>
+          </div>
+
+          {/* Row 2: ➔ Balance : [Closing Balance] */}
+          <div className="flex items-center gap-2">
+            <span className="w-24 text-right text-[12px] font-medium text-[#b91c1c]">
+              &#10132; Balance :
+            </span>
+            <div
+              title="Closing Balance"
+              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]"
+            >
+              {ledgerId ? formatBalanceWithTag(closingBalance) : ""}
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
     </div>
   );
 }

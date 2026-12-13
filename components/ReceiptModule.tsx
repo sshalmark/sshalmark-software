@@ -31,7 +31,7 @@ import {
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { fetchBusinessSettings } from "@/lib/settings";
-import { SubMenuIcon } from "@/components/Icons";
+import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -104,6 +104,30 @@ const DEFAULT_GROUPS = [
   "Job Work",
   "Cash Customer",
 ];
+
+function formatDateReadable(isoDate: string): string {
+  if (!isoDate) return "—";
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  })
+    .format(new Date(parts[0], parts[1] - 1, parts[2]))
+    .replaceAll(" ", "-");
+}
+
+function formatTimeNow(): string {
+  const now = new Date();
+  let h = now.getHours();
+  const m = String(now.getMinutes()).padStart(2, "0");
+  const s = String(now.getSeconds()).padStart(2, "0");
+  const ampm = h >= 12 ? "PM" : "AM";
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${String(h).padStart(2, "0")}:${m}:${s} ${ampm}`;
+}
 
 function roundTwo(n: number): number {
   return Math.round(n * 100) / 100;
@@ -278,8 +302,12 @@ export function ReceiptModule() {
   // 5. Additional Details
   const [description, setDescription] = useState("");
 
-  // Today's receipts list
-  const [todayReceipts, setTodayReceipts] = useState<ReceiptRecord[]>([]);
+  // Recent receipts list & modals
+  const [recentReceipts, setRecentReceipts] = useState<ReceiptRecord[]>([]);
+  const [liveTime, setLiveTime] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
+  const [billsModalOpen, setBillsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ReceiptRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -289,9 +317,22 @@ export function ReceiptModule() {
   const [isSaving, setIsSaving] = useState(false);
   const [newPartyOpen, setNewPartyOpen] = useState(false);
 
-  const firstFieldRef = useRef<HTMLInputElement>(null);
+  const firstFieldRef = useRef<HTMLButtonElement>(null);
   const pendingFocusFirstRef = useRef(false);
   const isSubmittingRef = useRef(false);
+
+  useEffect(() => {
+    const initialTick = window.setTimeout(() => {
+      setLiveTime(formatTimeNow());
+    }, 0);
+    const timer = window.setInterval(() => {
+      setLiveTime(formatTimeNow());
+    }, 1000);
+    return () => {
+      window.clearTimeout(initialTick);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     firstFieldRef.current?.focus();
@@ -305,21 +346,12 @@ export function ReceiptModule() {
       ),
       fetchBusinessSettings(),
       serverGetDocs(
-        query(collection(db, "receipts"), orderBy("createdAt", "desc"), limit(1)),
-        "receipts:latestSeq"
-      ),
-      serverGetDocs(
-        query(collection(db, "receipts"), where("entryDate", "==", today)),
-        "receipts:today"
+        query(collection(db, "receipts"), orderBy("createdAt", "desc"), limit(50)),
+        "receipts:recentSeq"
       ),
     ])
       .then(
-        async ([
-          customersSnap,
-          bizSettings,
-          latestReceiptSnap,
-          todaySnap,
-        ]) => {
+        async ([customersSnap, bizSettings, recentReceiptSnap]) => {
           if (!active) return;
 
           setTodayIso(today);
@@ -346,11 +378,19 @@ export function ReceiptModule() {
             })
           );
 
-          const latestSeqRaw = latestReceiptSnap.docs[0]?.data()?.entrySequence;
+          const recentList = recentReceiptSnap.docs
+            .map(mapDocToReceipt)
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setRecentReceipts(recentList);
+
           let nextSeq = 1;
-          if (!latestReceiptSnap.empty) {
-            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
-              nextSeq = latestSeqRaw + 1;
+          if (recentList.length > 0) {
+            const maxSeq = recentList.reduce(
+              (max, r) => (r.entrySequence > max ? r.entrySequence : max),
+              0
+            );
+            if (maxSeq > 0) {
+              nextSeq = maxSeq + 1;
             } else {
               const countSnap = await serverGetCount(
                 collection(db, "receipts"),
@@ -362,11 +402,6 @@ export function ReceiptModule() {
           if (!active) return;
           setEntrySequence(nextSeq);
           setEntryNo(String(nextSeq));
-
-          const todays = todaySnap.docs
-            .map(mapDocToReceipt)
-            .sort((a, b) => b.createdAtMs - a.createdAtMs);
-          setTodayReceipts(todays);
           setIsLoading(false);
         }
       )
@@ -546,7 +581,7 @@ export function ReceiptModule() {
     }
 
     const activeSeq = editingId
-      ? todayReceipts.find((r) => r.id === editingId)?.entrySequence ??
+      ? recentReceipts.find((r) => r.id === editingId)?.entrySequence ??
         entrySequence
       : Number(entryNo) || entrySequence;
 
@@ -571,8 +606,6 @@ export function ReceiptModule() {
     isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      const currentToday = todayIso || getTodayIso();
-
       if (editingId) {
         await serverUpdateDoc(
           doc(db, "receipts", editingId),
@@ -580,17 +613,15 @@ export function ReceiptModule() {
           "receipts:update"
         );
 
-        const existing = todayReceipts.find((r) => r.id === editingId);
+        const existing = recentReceipts.find((r) => r.id === editingId);
         const updatedRecord: ReceiptRecord = {
           id: editingId,
           ...payloadBase,
           createdAtMs: existing?.createdAtMs ?? Date.now(),
         };
 
-        setTodayReceipts((prev) =>
-          payloadBase.entryDate === currentToday
-            ? prev.map((r) => (r.id === editingId ? updatedRecord : r))
-            : prev.filter((r) => r.id !== editingId)
+        setRecentReceipts((prev) =>
+          prev.map((r) => (r.id === editingId ? updatedRecord : r))
         );
 
         resetForm(entrySequence);
@@ -613,9 +644,7 @@ export function ReceiptModule() {
           createdAtMs: now.toMillis(),
         };
 
-        if (payloadBase.entryDate === currentToday) {
-          setTodayReceipts((prev) => [newRecord, ...prev]);
-        }
+        setRecentReceipts((prev) => [newRecord, ...prev]);
 
         const nextSeq = Math.max(entrySequence, activeSeq) + 1;
         resetForm(nextSeq);
@@ -643,7 +672,7 @@ export function ReceiptModule() {
       );
       const deletedId = deleteTarget.id;
 
-      setTodayReceipts((prev) => prev.filter((r) => r.id !== deletedId));
+      setRecentReceipts((prev) => prev.filter((r) => r.id !== deletedId));
       if (editingId === deletedId) {
         resetForm(entrySequence);
       }
@@ -679,651 +708,650 @@ export function ReceiptModule() {
     focusNextFormControl(target);
   };
 
-  const todayTotalPaid = useMemo(
-    () =>
-      roundTwo(todayReceipts.reduce((sum, row) => sum + row.paidCash, 0)),
-    [todayReceipts]
-  );
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return recentReceipts;
+    return recentReceipts.filter(
+      (r) =>
+        r.entryNo.toLowerCase().includes(q) ||
+        r.ledgerName.toLowerCase().includes(q) ||
+        r.groupName.toLowerCase().includes(q) ||
+        r.description.toLowerCase().includes(q)
+    );
+  }, [historySearch, recentReceipts]);
 
   return (
     <>
-      <div className="flex flex-1 flex-col bg-[#fafafa]">
-        {/* Secondary Toolbar */}
-        <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-            <Link
-              href="/"
-              className="text-[#6b7280] transition-colors hover:text-[#171717]"
-            >
-              Overview
-            </Link>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="text-[#6b7280]">CRM</span>
-            <span className="text-[#d4d4d8]">/</span>
-            <span className="truncate font-medium text-[#171717]">Receipt</span>
+      <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+        {/* Top ERP Window Title Bar */}
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+              RECEIPT
+            </span>
+            <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
+              Hallmarking Bills Collection
+            </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-              Entry No:{" "}
-              <span className="font-medium text-[#171717]">
-                {entryNo || "..."}
-              </span>
-            </span>
-            <span className="hidden items-center gap-1.5 rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11.5px] font-medium text-[#047857] sm:inline-flex">
-              Today: ₹ {todayTotalPaid.toFixed(2)}
-            </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                const maxSeq = recentReceipts.reduce(
+                  (max, r) => (r.entrySequence > max ? r.entrySequence : max),
+                  0
+                );
+                resetForm(Math.max(entrySequence, maxSeq + 1));
+                firstFieldRef.current?.focus();
+              }}
+              className={`inline-flex h-6.5 cursor-pointer items-center rounded border px-3 text-[11.5px] font-medium transition-colors ${
+                !editingId && !historyOpen
+                  ? "border-[#f5d0a9] bg-white text-[#1e293b] shadow-2xs"
+                  : "border-white/30 bg-white/15 text-white hover:bg-white/25"
+              }`}
+            >
+              Add
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => setHistoryOpen(true)}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+            >
+              Modify ({recentReceipts.length})
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                if (editingId) {
+                  const found = recentReceipts.find((r) => r.id === editingId);
+                  if (found) setDeleteTarget(found);
+                } else {
+                  setHistoryOpen(true);
+                }
+              }}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+            >
+              Delete
+            </button>
+            <Link
+              href="/crm/receipt-register"
+              className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
+            >
+              Register
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
+            >
+              Exit
+            </Link>
           </div>
         </div>
 
-        {/* Main Workspace */}
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5">
-          <form onSubmit={handleSave} onKeyDown={handleFormKeyDown} className="space-y-4">
-            {/* Top Row: 1. Entry Details + 2. Transaction Type */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-              {/* 1. Entry Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white lg:col-span-3">
-                <div className="flex items-center justify-between border-b border-[#f0f1f3] px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                      <SubMenuIcon name="receipt" className="h-3.5 w-3.5" />
-                    </span>
-                    <h1 className="text-[13.5px] font-medium text-[#171717]">
-                      {editingId
-                        ? `Edit Receipt #${entryNo}`
-                        : "1. Entry Details"}
-                    </h1>
-                  </div>
-                  {editingId && (
-                    <span className="rounded border border-[#bfdbfe] bg-[#eff6ff] px-2 py-0.5 text-[11px] font-medium text-[#1d4ed8]">
-                      Editing #{entryNo}
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="rc-entry-no"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Entry No.
-                    </label>
-                    <NumberInput
-                      ref={firstFieldRef}
-                      id="rc-entry-no"
-                      allowDecimal={false}
-                      value={entryNo}
-                      onValueChange={setEntryNo}
-                      placeholder="Entry No."
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] font-medium text-[#171717] placeholder:font-normal placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="rc-date"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Date
-                    </label>
-                    <CustomDatePicker
-                      id="rc-date"
-                      ariaLabel="Receipt Date"
-                      value={entryDate}
-                      onChange={setEntryDate}
-                      placeholder="Select date"
-                      disabled={isSaving}
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="rc-group"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Group Name
-                    </label>
-                    <SearchableSelect
-                      id="rc-group"
-                      ariaLabel="Group Name"
-                      value={groupName}
-                      onChange={setGroupName}
-                      options={groupOptions}
-                      placeholder="Select Group"
-                      searchPlaceholder="Search group..."
-                      disabled={isSaving}
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <div className="flex items-center justify-between">
-                      <label
-                        htmlFor="rc-ledger"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        Ledger Name <span className="text-[#dc2626]">*</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setNewPartyOpen(true)}
-                        disabled={isSaving}
-                        className="cursor-pointer rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[10.5px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5]"
-                      >
-                        + New
-                      </button>
-                    </div>
-                    <SearchableSelect
-                      id="rc-ledger"
-                      ariaLabel="Ledger Name"
-                      value={ledgerId}
-                      onChange={handleLedgerSelect}
-                      options={ledgerOptions}
-                      placeholder={
-                        isLoading ? "Loading ledgers..." : "Select Ledger Name"
-                      }
-                      searchPlaceholder="Search ledger / customer..."
-                      emptyMessage="No ledgers found"
-                      allowClear
-                      disabled={isSaving}
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
-                    <span className="text-[11.5px] font-medium text-[#52525b]">
-                      Hallmarking Balance
-                    </span>
-                    <div className="flex h-8 items-center justify-between rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 text-[12.5px]">
-                      <span className="text-[#6b7280]">Hallmarking Due</span>
-                      <span className="font-medium text-[#171717]">
-                        {isLoadingBalance
-                          ? "Calculating..."
-                          : `₹ ${currentBalance.toFixed(2)}`}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* 2. Transaction Type */}
-              <section className="flex flex-col justify-between rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    2. Transaction Type
-                  </h2>
-                </div>
-
-                <div className="flex flex-1 flex-col justify-center p-4">
-                  <div className="rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-3.5 py-3 text-center">
-                    <div className="text-[10.5px] font-normal uppercase tracking-[0.05em] text-[#047857]">
-                      Transaction Mode
-                    </div>
-                    <div className="mt-1 text-[14px] font-medium tracking-[0.03em] text-[#065f46]">
-                      DIRECT PAYMENT
-                    </div>
-                  </div>
-                </div>
-              </section>
+        {/* Single-Viewport Workspace */}
+        <div className="relative flex flex-1 flex-col justify-between overflow-y-auto p-3 sm:p-4 lg:overflow-hidden">
+          {/* Top-left Crimson Date / Time Readout + Editing Status */}
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5 text-[12px] text-[#991b1b]">
+              <div className="flex items-center gap-3">
+                <span className="w-12 font-medium">Date</span>
+                <span>:</span>
+                <span className="font-medium">
+                  {formatDateReadable(entryDate || todayIso)}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="w-12 font-medium">Time</span>
+                <span>:</span>
+                <span className="font-medium">{liveTime || "—"}</span>
+              </div>
             </div>
 
-            {/* Bottom Row: 3. Cash Payment Details | 4. Payment Mode Options | 5. Additional Details + Save */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* 3. Cash Payment Details */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    3. Cash Payment Details
-                  </h2>
-                </div>
+            {editingId && (
+              <span className="rounded border border-[#bfdbfe] bg-[#eff6ff] px-2.5 py-1 text-[11.5px] font-medium text-[#1d4ed8]">
+                Editing Receipt #{entryNo}
+              </span>
+            )}
+          </div>
 
-                <div className="space-y-3 p-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1">
+          {/* Centered Classic ERP Receipt Card */}
+          <div className="my-auto flex items-center justify-center py-2">
+            <form
+              onSubmit={handleSave}
+              onKeyDown={handleFormKeyDown}
+              className="w-full max-w-[780px] overflow-hidden rounded border border-[#64748b] bg-white shadow-sm"
+            >
+              {/* Top Two-Column Header: Entry No + Date + Group + Ledger | ◆ Cash Balance */}
+              <div className="grid grid-cols-1 border-b border-[#64748b] bg-white sm:grid-cols-12">
+                {/* Left Column */}
+                <div className="space-y-2 border-b border-[#94a3b8] px-5 py-2.5 sm:col-span-7 sm:border-r sm:border-b-0">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2">
                       <label
-                        htmlFor="rc-paid-cash"
-                        className="text-[11.5px] font-medium text-[#52525b]"
+                        htmlFor="rc-entry-no"
+                        className="w-20 shrink-0 text-[12px] font-medium text-[#171717]"
                       >
-                        Paid Cash
-                      </label>
-                      <NumberInput
-                        id="rc-paid-cash"
-                        maxDecimals={2}
-                        value={paidCash}
-                        onValueChange={setPaidCash}
-                        placeholder="Paid amount"
-                        disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-1">
-                      <label
-                        htmlFor="rc-discount"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        Discount
-                      </label>
-                      <NumberInput
-                        id="rc-discount"
-                        maxDecimals={2}
-                        value={discount}
-                        onValueChange={setDiscount}
-                        placeholder="Discount"
-                        disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="rc-account-no"
-                      className="text-[11.5px] font-medium text-[#52525b]"
-                    >
-                      Account No.
-                    </label>
-                    <input
-                      id="rc-account-no"
-                      type="text"
-                      value={accountNo}
-                      onChange={(e) => setAccountNo(e.target.value)}
-                      placeholder="Account number / reference"
-                      disabled={isSaving}
-                      className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 4. Payment Mode Options */}
-              <section className="rounded-lg border border-[#e6e8eb] bg-white">
-                <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                  <h2 className="text-[13.5px] font-medium text-[#171717]">
-                    4. Payment Mode Options
-                  </h2>
-                </div>
-
-                <div className="space-y-2.5 p-4">
-                  {(
-                    [
-                      {
-                        value: "Cash",
-                        desc: "Direct cash receipt entry",
-                      },
-                      {
-                        value: "RTGS",
-                        desc: "Bank RTGS / NEFT transfer",
-                      },
-                    ] as const
-                  ).map((opt) => (
-                    <label
-                      key={opt.value}
-                      className={`flex cursor-pointer items-center justify-between rounded-md border px-3 py-2.5 text-[12.5px] transition-colors ${
-                        paymentMode === opt.value
-                          ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                          : "border-[#e4e4e7] bg-[#fafafa] text-[#27272a] hover:bg-white"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 font-medium">
-                        <input
-                          type="radio"
-                          name="paymentMode"
-                          value={opt.value}
-                          checked={paymentMode === opt.value}
-                          onChange={() => handlePaymentModeChange(opt.value)}
-                          disabled={isSaving}
-                          className="h-3.5 w-3.5 accent-[#18a957]"
-                        />
-                        <span>{opt.value}</span>
-                      </span>
-                      <span className="text-[11px] font-normal text-[#6b7280]">
-                        {opt.desc}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </section>
-
-              {/* 5. Additional Details + Save */}
-              <section className="flex flex-col justify-between rounded-lg border border-[#e6e8eb] bg-white">
-                <div>
-                  <div className="border-b border-[#f0f1f3] px-4 py-2.5">
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      5. Additional Details
-                    </h2>
-                  </div>
-
-                  <div className="space-y-3 p-4">
-                    <div className="flex flex-col gap-1">
-                      <label
-                        htmlFor="rc-description"
-                        className="text-[11.5px] font-medium text-[#52525b]"
-                      >
-                        Description
+                        Entry No.
                       </label>
                       <input
-                        id="rc-description"
+                        id="rc-entry-no"
                         type="text"
-                        value={description}
-                        onChange={(e) => setDescription(e.target.value)}
-                        placeholder="Receipt notes / remarks"
-                        disabled={isSaving}
-                        className="h-8 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#9ca3af] focus:border-[#18a957] focus:outline-none"
+                        readOnly
+                        tabIndex={-1}
+                        value={entryNo}
+                        className="h-7 w-24 rounded-sm border border-[#94a3b8] bg-[#fcf0f3] px-2 text-center text-[13px] font-medium text-[#1e3a8a] focus:outline-none"
                       />
                     </div>
 
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] font-medium text-[#52525b]">
-                        Cash Balance
-                      </span>
-                      <div className="flex h-8 items-center justify-between rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 text-[12.5px]">
-                        <span className="text-[#6b7280]">
-                          Remaining Balance
-                        </span>
-                        <span
-                          className={`font-medium ${
-                            remainingBalance > 0
-                              ? "text-[#b45309]"
-                              : "text-[#047857]"
-                          }`}
-                        >
-                          ₹ {remainingBalance.toFixed(2)}
-                        </span>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="rc-date"
+                        className="shrink-0 text-[12px] font-medium text-[#171717]"
+                      >
+                        Date
+                      </label>
+                      <div className="w-36">
+                        <CustomDatePicker
+                          id="rc-date"
+                          ariaLabel="Receipt Date"
+                          value={entryDate}
+                          onChange={setEntryDate}
+                          placeholder="Select date"
+                          compact
+                          disabled={isSaving}
+                        />
                       </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex items-center justify-end gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-4 py-3">
-                  {editingId && (
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="rc-group"
+                      className="w-20 shrink-0 text-[12px] font-medium text-[#171717]"
+                    >
+                      Group Name
+                    </label>
+                    <div className="min-w-0 flex-1">
+                      <SearchableSelect
+                        id="rc-group"
+                        ariaLabel="Group Name"
+                        value={groupName}
+                        onChange={setGroupName}
+                        options={groupOptions}
+                        placeholder="Select Group"
+                        searchPlaceholder="Search group..."
+                        compact
+                        disabled={isSaving}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="rc-ledger"
+                      className="w-20 shrink-0 text-[12px] font-medium text-[#171717]"
+                    >
+                      Ledger Name
+                    </label>
+                    <div className="min-w-0 flex-1">
+                      <SearchableSelect
+                        id="rc-ledger"
+                        ariaLabel="Ledger Name"
+                        triggerRef={firstFieldRef}
+                        value={ledgerId}
+                        onChange={handleLedgerSelect}
+                        options={ledgerOptions}
+                        placeholder={
+                          isLoading ? "Loading ledgers..." : "Select Ledger Name"
+                        }
+                        searchPlaceholder="Search ledger / customer..."
+                        emptyMessage="No ledgers found"
+                        allowClear
+                        compact
+                        disabled={isSaving}
+                      />
+                    </div>
                     <button
                       type="button"
-                      onClick={handleCancelEdit}
+                      onClick={() => setNewPartyOpen(true)}
                       disabled={isSaving}
-                      className="inline-flex h-8 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12.5px] font-normal text-[#3f3f46] hover:bg-[#f4f4f5]"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 text-[11px] font-medium text-[#047857] hover:bg-[#d1fae5]"
                     >
-                      Cancel
+                      + New
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right Column: ◆ Cash Balance */}
+                <div className="flex flex-col items-start justify-center gap-2 px-5 py-3 sm:col-span-5 sm:items-center">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[12.5px] font-medium text-[#171717]">
+                      &#9670; Cash Balance :
+                    </span>
+                    <div className="flex h-7 w-28 items-center justify-end rounded-sm border border-[#94a3b8] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                      {isLoadingBalance
+                        ? "..."
+                        : ledgerId
+                          ? currentBalance.toFixed(2)
+                          : ""}
+                    </div>
+                  </div>
+
+                  {ledgerId && (
+                    <button
+                      type="button"
+                      onClick={() => setBillsModalOpen(true)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#bae6fd] bg-[#f0f9ff] px-2.5 py-0.5 text-[11px] font-medium text-[#0369a1] hover:bg-[#e0f2fe]"
+                    >
+                      <span>
+                        Hallmarking Bills ({hallmarkBills.length}) — Click to
+                        autofill
+                      </span>
                     </button>
                   )}
-                  <button
-                    type="submit"
-                    disabled={isSaving}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[#18a957] px-5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
-                  >
-                    {isSaving
-                      ? "Saving..."
-                      : editingId
-                        ? "Update Receipt"
-                        : "Save Receipt"}
-                  </button>
                 </div>
-              </section>
-            </div>
-          </form>
-
-          {/* Customer Hallmarking Bills Status */}
-          {ledgerId && (
-            <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e6e8eb] bg-white px-4 py-2.5">
-                <div className="flex items-center gap-2 text-[12.5px]">
-                  <span className="font-medium text-[#171717]">
-                    Hallmarking Bills — {ledgerName}
-                  </span>
-                  <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[11px] font-medium text-[#047857]">
-                    {hallmarkBills.length}{" "}
-                    {hallmarkBills.length === 1 ? "bill" : "bills"}
-                  </span>
-                </div>
-                <span className="text-[11.5px] text-[#6b7280]">
-                  Showing Hallmarking Bills only · Click a bill to fill description
-                </span>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[780px] border-collapse text-left">
-                  <thead>
-                    <tr className="border-b border-[#e6e8eb] bg-[#fafafa] text-[11px] font-medium uppercase tracking-[0.04em] text-[#52525b]">
-                      <th className="px-3 py-2">S.No</th>
-                      <th className="px-3 py-2">Bill No</th>
-                      <th className="px-3 py-2">Bill Date</th>
-                      <th className="px-3 py-2 text-right">Rec Wt (g)</th>
-                      <th className="px-3 py-2 text-right">Rec Pcs</th>
-                      <th className="px-3 py-2 text-right">Net Amt</th>
-                      <th className="px-3 py-2 text-right">Paid</th>
-                      <th className="px-3 py-2 text-right">Balance</th>
-                      <th className="px-3 py-2 text-center">Status</th>
+              {/* Amber Divider Strip: DIRECT PAYMENT */}
+              <div className="border-b border-[#9a5c1f] bg-[#c98137] py-1 text-center text-[11.5px] font-medium uppercase tracking-[0.04em] text-white">
+                DIRECT PAYMENT
+              </div>
+
+              {/* Center Area: Peach CASH PAYMENT Box + Account No. */}
+              <div className="flex flex-col items-center justify-center gap-3 bg-white px-4 py-6 sm:px-6">
+                <div className="w-full max-w-[430px] rounded-sm border border-[#e7d6c7] bg-[#fdf3eb] px-4 pb-4 pt-2">
+                  <div className="mb-2.5 text-[10.5px] font-medium uppercase tracking-[0.03em] text-[#1d4ed8]">
+                    CASH PAYMENT
+                  </div>
+
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    {/* Left: Paid Cash & Discount */}
+                    <div className="flex-1 space-y-2">
+                      <div className="flex items-center gap-2.5">
+                        <label
+                          htmlFor="rc-paid-cash"
+                          className="w-20 shrink-0 text-[12px] font-medium text-[#171717]"
+                        >
+                          Paid Cash
+                        </label>
+                        <NumberInput
+                          id="rc-paid-cash"
+                          maxDecimals={2}
+                          value={paidCash}
+                          onValueChange={setPaidCash}
+                          placeholder=""
+                          disabled={isSaving}
+                          className="h-7 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12.5px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <label
+                          htmlFor="rc-discount"
+                          className="w-20 shrink-0 text-[12px] font-medium text-[#171717]"
+                        >
+                          Discount
+                        </label>
+                        <NumberInput
+                          id="rc-discount"
+                          maxDecimals={2}
+                          value={discount}
+                          onValueChange={setDiscount}
+                          placeholder=""
+                          disabled={isSaving}
+                          className="h-7 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12.5px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Right: White Payment Mode Sub-box (Cash / RTGS) */}
+                    <div className="flex shrink-0 flex-row gap-4 rounded-sm border border-[#e2e8f0] bg-white px-3.5 py-2.5 text-[12.5px] font-medium text-[#15803d] sm:flex-col sm:gap-2">
+                      {(["Cash", "RTGS"] as const).map((opt) => (
+                        <label
+                          key={opt}
+                          className="flex cursor-pointer items-center gap-2"
+                        >
+                          <input
+                            type="radio"
+                            name="paymentMode"
+                            value={opt}
+                            checked={paymentMode === opt}
+                            onChange={() => handlePaymentModeChange(opt)}
+                            disabled={isSaving}
+                            className="h-3.5 w-3.5 accent-[#15803d]"
+                          />
+                          <span>{opt}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Account No. row below peach box */}
+                <div className="flex w-full max-w-[430px] items-center gap-2.5">
+                  <label
+                    htmlFor="rc-account-no"
+                    className="w-24 shrink-0 text-right text-[12px] font-medium text-[#1e3a8a]"
+                  >
+                    Account No.
+                  </label>
+                  <input
+                    id="rc-account-no"
+                    type="text"
+                    value={accountNo}
+                    onChange={(e) => setAccountNo(e.target.value)}
+                    placeholder={
+                      paymentMode === "RTGS"
+                        ? defaultBankAccount || "Bank Account No."
+                        : "Account Reference"
+                    }
+                    disabled={isSaving}
+                    className={`h-7 min-w-0 flex-1 rounded-sm border border-[#94a3b8] px-2 text-[12px] focus:border-[#18a957] focus:outline-none ${
+                      paymentMode === "Cash"
+                        ? "bg-[#f1f5f9] text-[#475569]"
+                        : "bg-white text-[#171717]"
+                    }`}
+                  />
+                </div>
+              </div>
+
+              {/* Description + Closing Cash Balance Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#94a3b8] bg-white px-4 py-2">
+                <div className="flex min-w-[240px] flex-1 items-center gap-2">
+                  <label
+                    htmlFor="rc-description"
+                    className="shrink-0 text-[12px] font-medium text-[#1d4ed8]"
+                  >
+                    Description :
+                  </label>
+                  <input
+                    id="rc-description"
+                    type="text"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Enter receipt remarks or bill number..."
+                    disabled={isSaving}
+                    className="h-7 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-[12px] font-medium text-[#171717]">
+                    Cash Balance
+                  </span>
+                  <div className="flex h-7 w-28 items-center justify-end rounded-sm border border-[#94a3b8] bg-[#e6e6f5] px-2 text-[12.5px] font-medium tabular-nums text-[#171717]">
+                    {ledgerId || paidCash.trim() || discount.trim()
+                      ? remainingBalance.toFixed(2)
+                      : ""}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sky-Blue Bottom Footer Strip */}
+              <div className="flex items-center justify-center gap-2 border-t border-[#64748b] bg-[#8cc8e8] px-4 py-2">
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="inline-flex h-7 min-w-[82px] cursor-pointer items-center justify-center rounded-sm border border-[#71717a] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[12px] font-medium text-[#171717] shadow-2xs transition-colors hover:from-white hover:to-[#e2e8f0] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isSaving
+                    ? "Saving..."
+                    : editingId
+                      ? "Update"
+                      : "Save"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={handleCancelEdit}
+                  className="inline-flex h-7 min-w-[82px] cursor-pointer items-center justify-center rounded-sm border border-[#71717a] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[12px] font-medium text-[#171717] shadow-2xs transition-colors hover:from-white hover:to-[#e2e8f0] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Subtle Bottom Info */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748b]">
+            <span>
+              Tip: Press Enter to advance fields. Select a Ledger Name to check
+              Hallmarking Bills &amp; live due balance.
+            </span>
+            <span>Recent Receipts Loaded: {recentReceipts.length}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Saved Receipts Lookup Modal (Modify / Delete) */}
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rc-history-title"
+        >
+          <div className="flex max-h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded border border-[#64748b] bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 py-2 text-white">
+              <h2 id="rc-history-title" className="text-[13px] font-medium">
+                Saved Hallmarking Receipts (Latest 50)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+                aria-label="Close"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="border-b border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2">
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Search by Entry No., Ledger Name, Group, or Description..."
+                className="h-8 w-full rounded border border-[#cbd5e1] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex-1 overflow-auto">
+              {filteredHistory.length === 0 ? (
+                <div className="py-10 text-center text-[12.5px] text-[#64748b]">
+                  No Receipts found.
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left text-[12px]">
+                  <thead className="sticky top-0 bg-[#bae6fd] text-[#0f172a]">
+                    <tr className="border-b border-[#94a3b8]">
+                      <th className="px-2.5 py-1.5 font-medium">Entry No</th>
+                      <th className="px-2.5 py-1.5 font-medium">Date</th>
+                      <th className="px-2.5 py-1.5 font-medium">Ledger Name</th>
+                      <th className="px-2.5 py-1.5 font-medium">Mode</th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Paid Cash
+                      </th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Discount
+                      </th>
+                      <th className="px-2.5 py-1.5 font-medium">Description</th>
+                      <th className="px-2.5 py-1.5 text-center font-medium">
+                        Actions
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#f0f1f3] text-[12.5px]">
-                    {isLoadingBalance ? (
-                      <tr>
-                        <td
-                          colSpan={9}
-                          className="px-3 py-5 text-center text-[12.5px] text-[#6b7280]"
-                        >
-                          Loading hallmarking bills...
-                        </td>
-                      </tr>
-                    ) : hallmarkBills.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={9}
-                          className="px-3 py-5 text-center text-[12.5px] text-[#6b7280]"
-                        >
-                          No hallmarking bills found for {ledgerName}.
-                        </td>
-                      </tr>
-                    ) : (
-                      hallmarkBills.map((bill, idx) => (
-                        <tr
-                          key={bill.id}
-                          onClick={() =>
-                            setDescription(`Payment against ${bill.billNo}`)
-                          }
-                          className="cursor-pointer transition-colors hover:bg-[#fafafa]"
-                        >
-                          <td className="px-3 py-2 text-[#6b7280]">
-                            {idx + 1}
-                          </td>
-                          <td className="px-3 py-2 font-medium text-[#171717]">
-                            {bill.billNo}
-                          </td>
-                          <td className="px-3 py-2 text-[#52525b]">
-                            {bill.billDate || "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-[#3f3f46]">
-                            {bill.recWeight.toFixed(3)}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-[#3f3f46]">
-                            {bill.recPieces}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums font-medium text-[#171717]">
-                            ₹ {bill.netAmount.toFixed(2)}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-[#047857]">
-                            ₹ {bill.paidAmount.toFixed(2)}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums font-medium text-[#b45309]">
-                            ₹ {bill.pendingAmount.toFixed(2)}
-                          </td>
-                          <td className="px-3 py-2 text-center">
-                            <span
-                              className={`inline-flex rounded px-2 py-0.5 text-[11px] font-medium ${
-                                bill.status === "Paid"
-                                  ? "border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                                  : bill.status === "Partial"
-                                    ? "border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
-                                    : "border border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
-                              }`}
-                            >
-                              {bill.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {/* Today's Receipts List */}
-          <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e6e8eb] bg-white px-4 py-2.5">
-              <div className="flex items-center gap-2 text-[12.5px]">
-                <span className="font-medium text-[#171717]">
-                  Today&apos;s Receipts
-                </span>
-                <span className="rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[11px] text-[#52525b]">
-                  {todayIso || "Today"}
-                </span>
-                <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[11px] font-medium text-[#047857]">
-                  {todayReceipts.length}{" "}
-                  {todayReceipts.length === 1 ? "entry" : "entries"}
-                </span>
-              </div>
-
-              <span className="text-[12px] text-[#52525b]">
-                Total Received:{" "}
-                <span className="font-medium text-[#047857]">
-                  ₹ {todayTotalPaid.toFixed(2)}
-                </span>
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[820px] border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                    <th className="w-12 px-4 py-2 text-[11.5px] font-medium text-[#8b8d94]">
-                      #
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Entry No.
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Date
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Group / Ledger
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Mode
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Account No.
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Paid Cash
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Discount
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Cash Balance
-                    </th>
-                    <th className="w-24 border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Action
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {isLoading ? (
-                    Array.from({ length: 4 }).map((_, idx) => (
-                      <tr
-                        key={`rc-skel-${idx}`}
-                        className="border-b border-[#f0f1f3] last:border-b-0"
-                      >
-                        <td className="px-4 py-2.5 text-[12px] text-[#a1a1aa]">
-                          {idx + 1}
-                        </td>
-                        {Array.from({ length: 9 }).map((__, colIdx) => (
-                          <td
-                            key={`rc-skel-${idx}-${colIdx}`}
-                            className="border-l border-[#f4f4f6] px-3 py-2.5"
-                          >
-                            <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
-                          </td>
-                        ))}
-                      </tr>
-                    ))
-                  ) : todayReceipts.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={10}
-                        className="px-4 py-8 text-center text-[12.5px] text-[#8b8d94]"
-                      >
-                        No receipts recorded for today yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    todayReceipts.map((row, idx) => (
+                  <tbody>
+                    {filteredHistory.map((row) => (
                       <tr
                         key={row.id}
-                        className={`border-b border-[#f0f1f3] transition-colors last:border-b-0 ${
-                          editingId === row.id
-                            ? "bg-[#eff6ff]/60"
-                            : "hover:bg-[#fafafa]"
-                        }`}
+                        className="border-b border-[#e2e8f0] hover:bg-[#fefce8]"
                       >
-                        <td className="px-4 py-2.5 text-[12px] text-[#8b8d94]">
-                          {idx + 1}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
+                        <td className="px-2.5 py-1.5 font-medium text-[#1e3a8a]">
                           {row.entryNo}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                          {row.entryDate}
+                        <td className="px-2.5 py-1.5 text-[#334155]">
+                          {formatDateReadable(row.entryDate)}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px]">
-                          <div className="font-medium text-[#171717]">
-                            {row.ledgerName}
-                          </div>
-                          <div className="text-[11px] text-[#8b8d94]">
-                            {row.groupName}
-                            {row.description ? ` · ${row.description}` : ""}
-                          </div>
+                        <td className="px-2.5 py-1.5 font-medium text-[#171717]">
+                          {row.ledgerName}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
-                          <span className="inline-flex rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[#3f3f46]">
-                            {row.paymentMode}
-                          </span>
+                        <td className="px-2.5 py-1.5 text-[#334155]">
+                          {row.paymentMode}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                          {row.accountNo || "—"}
+                        <td className="px-2.5 py-1.5 text-right font-medium text-[#047857]">
+                          {row.paidCash.toFixed(2)}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12.5px] font-medium text-[#047857]">
-                          ₹ {row.paidCash.toFixed(2)}
+                        <td className="px-2.5 py-1.5 text-right text-[#155e75]">
+                          {row.discount.toFixed(2)}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] text-[#3f3f46]">
-                          ₹ {row.discount.toFixed(2)}
+                        <td className="max-w-[160px] truncate px-2.5 py-1.5 text-[#475569]">
+                          {row.description || "—"}
                         </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] font-medium text-[#171717]">
-                          ₹ {row.closingBalance.toFixed(2)}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="px-2.5 py-1.5">
+                          <div className="flex items-center justify-center gap-1.5">
                             <EditActionButton
-                              onClick={() => handleStartEdit(row)}
+                              onClick={() => {
+                                setHistoryOpen(false);
+                                handleStartEdit(row);
+                              }}
                               label={`Edit Receipt #${row.entryNo}`}
                             />
                             <DeleteActionButton
-                              onClick={() => setDeleteTarget(row)}
+                              onClick={() => {
+                                setHistoryOpen(false);
+                                setDeleteTarget(row);
+                              }}
                               label={`Delete Receipt #${row.entryNo}`}
                             />
                           </div>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
-          </section>
-        </main>
-      </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hallmarking Bills Status Modal for Selected Customer */}
+      {billsModalOpen && ledgerId && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rc-bills-title"
+        >
+          <div className="flex max-h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded border border-[#64748b] bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 py-2 text-white">
+              <h2 id="rc-bills-title" className="text-[13px] font-medium">
+                Hallmarking Bills — {ledgerName} ({hallmarkBills.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setBillsModalOpen(false)}
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+                aria-label="Close"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto">
+              {hallmarkBills.length === 0 ? (
+                <div className="py-10 text-center text-[12.5px] text-[#64748b]">
+                  No hallmarking bills found for {ledgerName}.
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left text-[12px]">
+                  <thead className="sticky top-0 bg-[#bae6fd] text-[#0f172a]">
+                    <tr className="border-b border-[#94a3b8]">
+                      <th className="px-2.5 py-1.5 font-medium">S.No</th>
+                      <th className="px-2.5 py-1.5 font-medium">Bill No</th>
+                      <th className="px-2.5 py-1.5 font-medium">Date</th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Rec Wt (g)
+                      </th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Rec Pcs
+                      </th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Net Amt
+                      </th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Paid
+                      </th>
+                      <th className="px-2.5 py-1.5 text-right font-medium">
+                        Balance
+                      </th>
+                      <th className="px-2.5 py-1.5 text-center font-medium">
+                        Status
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hallmarkBills.map((bill, idx) => (
+                      <tr
+                        key={bill.id}
+                        onClick={() => {
+                          setDescription(`Payment against ${bill.billNo}`);
+                          setBillsModalOpen(false);
+                          toast.info(`Selected ${bill.billNo} in description.`);
+                        }}
+                        className="cursor-pointer border-b border-[#e2e8f0] hover:bg-[#fefce8]"
+                      >
+                        <td className="px-2.5 py-1.5 text-[#475569]">
+                          {idx + 1}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-medium text-[#171717]">
+                          {bill.billNo}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-[#334155]">
+                          {formatDateReadable(bill.billDate)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">
+                          {bill.recWeight.toFixed(3)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">
+                          {bill.recPieces}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-medium tabular-nums">
+                          ₹ {bill.netAmount.toFixed(2)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums text-[#047857]">
+                          ₹ {bill.paidAmount.toFixed(2)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-medium tabular-nums text-[#b45309]">
+                          ₹ {bill.pendingAmount.toFixed(2)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-center">
+                          <span
+                            className={`inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              bill.status === "Paid"
+                                ? "border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                                : bill.status === "Partial"
+                                  ? "border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                                  : "border border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                            }`}
+                          >
+                            {bill.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <QuickNewPartyModal
         open={newPartyOpen}

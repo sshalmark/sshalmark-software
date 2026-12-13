@@ -13,7 +13,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { serverGetDocs } from "@/lib/firestoreServer";
-import { PrintIcon, SubMenuIcon } from "@/components/Icons";
+import { PrintIcon } from "@/components/Icons";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
 
@@ -787,587 +787,593 @@ export function CashBookModule() {
   const busy = isLoading || isRefreshing;
 
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa] print:bg-white">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4 print:hidden">
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-          <Link
-            href="/"
-            className="text-[#6b7280] transition-colors hover:text-[#171717]"
-          >
-            Overview
-          </Link>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">CRM</span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="truncate font-medium text-[#171717]">Cash Book</span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2.5">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#27272a]">
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+      {/* Top ERP Window Title Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white print:hidden">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            CASH BOOK
+          </span>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[11px] font-normal text-white">
             <input
               type="checkbox"
               checked={cashPrintOnly}
               onChange={(e) => setCashPrintOnly(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#d4d4d8] accent-[#18a957]"
+              className="h-3.5 w-3.5 rounded accent-[#18a957]"
             />
             <span>1 Cash Print Only</span>
           </label>
+        </div>
 
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => void handleShow()}
             disabled={busy}
-            className="inline-flex h-7 cursor-pointer items-center rounded-md bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-3 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {busy ? "Loading..." : "Show"}
           </button>
-
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
           >
-            <PrintIcon className="h-3.5 w-3.5 text-[#52525b]" />
+            <PrintIcon className="h-3 w-3" />
             <span>Print</span>
           </button>
-
           <Link
             href="/"
-            className="inline-flex h-7 items-center rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+            className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
           >
             Exit
           </Link>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-3 p-4 print:p-0">
-        {/* Print-only Header */}
-        <div className="hidden border-b border-[#171717] pb-2 print:block">
-          <div className="flex items-center justify-between">
-            <h1 className="text-[16px] font-medium text-[#171717]">
-              SS Halmark — Cash Book
-              {cashPrintOnly ? " (Cash Only)" : ""}
-            </h1>
-            <span className="text-[11.5px] text-[#52525b]">
-              {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
-            </span>
-          </div>
-          <div className="mt-1 flex gap-6 text-[11px] text-[#52525b]">
-            <span>Opening UPI: ₹ {cashBookView.openingUpi.toFixed(2)}</span>
-            <span>Opening Cash: ₹ {cashBookView.openingCash.toFixed(2)}</span>
-          </div>
+      {/* Print-only Header */}
+      <div className="hidden border-b border-[#171717] pb-2 print:block">
+        <div className="flex items-center justify-between">
+          <h1 className="text-[16px] font-medium text-[#171717]">
+            SS Halmark — Cash Book
+            {cashPrintOnly ? " (Cash Only)" : ""}
+          </h1>
+          <span className="text-[11.5px] text-[#52525b]">
+            {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
+          </span>
         </div>
+        <div className="mt-1 flex gap-6 text-[11px] text-[#52525b]">
+          <span>Opening UPI: ₹ {cashBookView.openingUpi.toFixed(2)}</span>
+          <span>Opening Cash: ₹ {cashBookView.openingCash.toFixed(2)}</span>
+        </div>
+      </div>
 
-        {/* Two-Pane Layout matching screenshot */}
-        <div className="grid flex-1 grid-cols-1 gap-3 xl:grid-cols-12 print:block">
-          {/* LEFT PANE: Cash & UPI Table + Summary + Bank Table */}
-          <div className="flex flex-col gap-3 xl:col-span-9">
-            {/* Top Date Filter & Opening Balances Strip */}
-            <section className="rounded-lg border border-[#e6e8eb] bg-white p-3.5 print:hidden">
-              <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-12">
-                <div className="flex items-center gap-2 lg:col-span-3">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                    <SubMenuIcon name="bookOpen" className="h-3.5 w-3.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <h1 className="text-[13.5px] font-medium text-[#171717]">
-                      Cash Book
-                    </h1>
-                    <p className="text-[11px] text-[#6b7280]">
-                      Cash, UPI & Bank summary
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1 lg:col-span-2">
-                  <label
-                    htmlFor="cb-from"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    From :
-                  </label>
-                  <CustomDatePicker
-                    id="cb-from"
-                    ariaLabel="From Date"
-                    value={fromDate}
-                    onChange={handleFromDateChange}
-                    placeholder="From date"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1 lg:col-span-2">
-                  <label
-                    htmlFor="cb-to"
-                    className="text-[11px] font-medium text-[#52525b]"
-                  >
-                    To :
-                  </label>
-                  <CustomDatePicker
-                    id="cb-to"
-                    ariaLabel="To Date"
-                    value={toDate}
-                    onChange={handleToDateChange}
-                    placeholder="To date"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1 lg:col-span-2">
-                  <span className="text-[11px] font-medium text-[#52525b]">
-                    Opening UPI :
-                  </span>
-                  <div className="flex h-8.5 items-center rounded-md border border-[#cffafe] bg-[#ecfeff]/70 px-2.5 text-[12px] font-medium text-[#155e75]">
-                    ₹ {cashBookView.openingUpi.toFixed(2)}
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1 lg:col-span-3">
-                  <span className="text-[11px] font-medium text-[#52525b]">
-                    Opening Cash :
-                  </span>
-                  <div className="flex h-8.5 items-center rounded-md border border-[#d1fae5] bg-[#ecfdf5]/80 px-2.5 text-[12px] font-medium text-[#047857]">
-                    ₹ {cashBookView.openingCash.toFixed(2)}
-                  </div>
-                </div>
+      {/* Split-Screen Single-Viewport Grid */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12 lg:overflow-hidden print:block print:overflow-visible">
+        {/* LEFT PANE: Cash & UPI Table + Summary + Bank Table */}
+        <div className="flex min-h-0 flex-col border-[#64748b] lg:col-span-9 lg:border-r">
+          {/* Date Filter & Opening Balances Bar */}
+          <div className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5 border-b border-[#94a3b8] bg-white px-3 py-1.5 text-[12px] print:hidden">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="cb-from"
+                className="shrink-0 font-medium text-[#171717]"
+              >
+                From :
+              </label>
+              <div className="w-36">
+                <CustomDatePicker
+                  id="cb-from"
+                  ariaLabel="From Date"
+                  value={fromDate}
+                  onChange={handleFromDateChange}
+                  placeholder="From date"
+                  compact
+                />
               </div>
-            </section>
+            </div>
 
-            {/* UPPER TABLE: Cash & UPI Book */}
-            <section className="flex flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[920px] border-collapse text-left">
-                  <thead>
-                    <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                      <th className="w-11 px-2.5 py-2 text-[11px] font-medium text-[#8b8d94]">
-                        Sno
-                      </th>
-                      <th className="w-26 border-l border-[#f0f1f3] px-2.5 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        Date
-                      </th>
-                      <th className="w-28 border-l border-[#f0f1f3] px-2.5 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        Type
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-2.5 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        Particulars
-                      </th>
-                      <th className="w-20 border-l border-[#f0f1f3] px-2.5 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        E.No
-                      </th>
-                      <th className="w-24 border-l border-[#cffafe] bg-[#ecfeff]/80 px-2.5 py-2 text-right text-[11.5px] font-medium text-[#155e75]">
-                        PP Jama
-                      </th>
-                      <th className="w-24 border-l border-[#cffafe] bg-[#ecfeff]/80 px-2.5 py-2 text-right text-[11.5px] font-medium text-[#155e75]">
-                        PP Karchu
-                      </th>
-                      <th className="w-24 border-l border-[#cffafe] bg-[#e0f2fe]/70 px-2.5 py-2 text-right text-[11.5px] font-medium text-[#0369a1]">
-                        PP Closing
-                      </th>
-                      <th className="w-24 border-l border-[#d1fae5] bg-[#ecfdf5]/80 px-2.5 py-2 text-right text-[11.5px] font-medium text-[#047857]">
-                        Jama
-                      </th>
-                      <th className="w-24 border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-2.5 py-2 text-right text-[11.5px] font-medium text-[#9d174d]">
-                        Kharchu
-                      </th>
-                      <th className="w-24 border-l border-[#fef3c7] bg-[#fffbeb]/90 px-2.5 py-2 text-right text-[11.5px] font-medium text-[#92400e]">
-                        Closing
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {busy ? (
-                      Array.from({ length: 5 }).map((_, idx) => (
-                        <tr
-                          key={`cb-skel-${idx}`}
-                          className="border-b border-[#f0f1f3] last:border-b-0"
-                        >
-                          <td className="px-2.5 py-2 text-[11.5px] text-[#a1a1aa]">
-                            {idx + 1}
-                          </td>
-                          {Array.from({ length: 10 }).map((__, colIdx) => (
-                            <td
-                              key={`cb-skel-${idx}-${colIdx}`}
-                              className="border-l border-[#f4f4f6] px-2.5 py-2"
-                            >
-                              <div className="h-3.5 w-14 rounded bg-[#f4f4f5]" />
-                            </td>
-                          ))}
-                        </tr>
-                      ))
-                    ) : cashBookView.rows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={11}
-                          className="px-4 py-10 text-center text-[12px] font-normal text-[#8b8d94]"
-                        >
-                          No cash or UPI entries found between{" "}
-                          {formatDateReadable(fromDate)} and{" "}
-                          {formatDateReadable(toDate)}.
-                        </td>
-                      </tr>
-                    ) : (
-                      cashBookView.rows.map((row, idx) => (
-                        <tr
-                          key={row.id}
-                          className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
-                        >
-                          <td className="px-2.5 py-2 text-[11.5px] text-[#8b8d94]">
-                            {idx + 1}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-2.5 py-2 text-[11.5px] text-[#3f3f46]">
-                            {formatDateReadable(row.date)}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-2.5 py-2 text-[11px] font-medium text-[#52525b]">
-                            {row.type}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-2.5 py-2 text-[12px] font-medium text-[#171717]">
-                            {row.particulars}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-2.5 py-2 text-[11.5px] text-[#3f3f46]">
-                            {row.entryNo || "—"}
-                          </td>
-                          <td className="border-l border-[#cffafe] bg-[#ecfeff]/35 px-2.5 py-2 text-right text-[12px] font-medium text-[#155e75]">
-                            {row.ppJama > 0 ? row.ppJama.toFixed(2) : "—"}
-                          </td>
-                          <td className="border-l border-[#cffafe] bg-[#ecfeff]/35 px-2.5 py-2 text-right text-[12px] font-medium text-[#155e75]">
-                            {row.ppKarchu > 0 ? row.ppKarchu.toFixed(2) : "—"}
-                          </td>
-                          <td className="border-l border-[#cffafe] bg-[#e0f2fe]/35 px-2.5 py-2 text-right text-[12px] font-medium text-[#0369a1]">
-                            {row.ppClosing.toFixed(2)}
-                          </td>
-                          <td className="border-l border-[#d1fae5] bg-[#ecfdf5]/35 px-2.5 py-2 text-right text-[12px] font-medium text-[#047857]">
-                            {row.jama > 0 ? row.jama.toFixed(2) : "—"}
-                          </td>
-                          <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/35 px-2.5 py-2 text-right text-[12px] font-medium text-[#9d174d]">
-                            {row.kharchu > 0 ? row.kharchu.toFixed(2) : "—"}
-                          </td>
-                          <td className="border-l border-[#fef3c7] bg-[#fffbeb]/50 px-2.5 py-2 text-right text-[12px] font-medium text-[#92400e]">
-                            {row.closing.toFixed(2)}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="cb-to"
+                className="shrink-0 font-medium text-[#171717]"
+              >
+                To :
+              </label>
+              <div className="w-36">
+                <CustomDatePicker
+                  id="cb-to"
+                  ariaLabel="To Date"
+                  value={toDate}
+                  onChange={handleToDateChange}
+                  placeholder="To date"
+                  compact
+                />
               </div>
+            </div>
 
-              {/* MIDDLE SUMMARY STRIP (◆ TOTAL :) matching screenshot */}
-              <div className="border-t border-[#e6e8eb] bg-[#fafafa] px-3.5 py-2.5">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <span className="text-[11.5px] font-medium tracking-[0.04em] text-[#991b1b]">
-                    ◆ TOTAL :
-                  </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium text-[#171717]">Opening UPI :</span>
+              <span className="font-medium tabular-nums text-[#0369a1]">
+                {cashBookView.openingUpi.toFixed(2)}
+              </span>
+            </div>
 
-                  <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#cffafe] bg-[#ecfeff] px-2.5 py-1 text-[11px]">
-                      <span className="text-[#155e75]">PP Jama</span>
-                      <span className="font-medium text-[#155e75]">
-                        {cashBookView.totals.ppJama.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#cffafe] bg-[#ecfeff] px-2.5 py-1 text-[11px]">
-                      <span className="text-[#155e75]">PP Karchu</span>
-                      <span className="font-medium text-[#155e75]">
-                        {cashBookView.totals.ppKarchu.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#bae6fd] bg-[#e0f2fe] px-2.5 py-1 text-[11px]">
-                      <span className="font-medium text-[#0369a1]">
-                        UPI CLOSING
-                      </span>
-                      <span className="font-medium text-[#0369a1]">
-                        {cashBookView.totals.upiClosing.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#d1fae5] bg-[#ecfdf5] px-2.5 py-1 text-[11px]">
-                      <span className="text-[#047857]">JAMA</span>
-                      <span className="font-medium text-[#047857]">
-                        {cashBookView.totals.jama.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#fce7f3] bg-[#fdf2f8] px-2.5 py-1 text-[11px]">
-                      <span className="text-[#9d174d]">KHARCHU</span>
-                      <span className="font-medium text-[#9d174d]">
-                        {cashBookView.totals.kharchu.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11px]">
-                      <span className="text-[#52525b]">CASH WDR</span>
-                      <span className="font-medium text-[#171717]">
-                        {cashBookView.totals.cashWdr.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11px]">
-                      <span className="text-[#52525b]">CASH DEP</span>
-                      <span className="font-medium text-[#171717]">
-                        {cashBookView.totals.cashDep.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#cffafe] bg-[#ecfeff] px-2.5 py-1 text-[11px]">
-                      <span className="text-[#155e75]">HUID</span>
-                      <span className="font-medium text-[#155e75]">
-                        {cashBookView.totals.huidCount}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#fde68a] bg-[#fffbeb] px-2.5 py-1 text-[11px] sm:col-span-2 lg:col-span-2">
-                      <span className="font-medium text-[#92400e]">
-                        CLOSING
-                      </span>
-                      <span className="font-medium text-[#92400e]">
-                        ₹ {cashBookView.totals.closing.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* LOWER TABLE: Bank / Cheque / Card Book */}
-            <section
-              className={`flex flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8] ${
-                cashPrintOnly ? "print:hidden" : ""
-              }`}
-            >
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[740px] border-collapse text-left">
-                  <thead>
-                    <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                      <th className="w-12 px-3 py-2 text-[11px] font-medium text-[#8b8d94]">
-                        SNo
-                      </th>
-                      <th className="w-28 border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        Date
-                      </th>
-                      <th className="border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        Particulars
-                      </th>
-                      <th className="w-40 border-l border-[#f0f1f3] px-3 py-2 text-[11.5px] font-medium text-[#27272a]">
-                        Cheque \ Card No.
-                      </th>
-                      <th className="w-28 border-l border-[#d1fae5] bg-[#ecfdf5]/75 px-3 py-2 text-right text-[11.5px] font-medium text-[#047857]">
-                        Credit
-                      </th>
-                      <th className="w-28 border-l border-[#fce7f3] bg-[#fdf2f8]/75 px-3 py-2 text-right text-[11.5px] font-medium text-[#9d174d]">
-                        Debit
-                      </th>
-                      <th className="w-32 border-l border-[#fef3c7] bg-[#fffbeb]/85 px-3 py-2 text-right text-[11.5px] font-medium text-[#92400e]">
-                        Closing Balance
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {busy ? (
-                      Array.from({ length: 4 }).map((_, idx) => (
-                        <tr
-                          key={`bank-skel-${idx}`}
-                          className="border-b border-[#f0f1f3] last:border-b-0"
-                        >
-                          <td className="px-3 py-2 text-[11.5px] text-[#a1a1aa]">
-                            {idx + 1}
-                          </td>
-                          {Array.from({ length: 6 }).map((__, colIdx) => (
-                            <td
-                              key={`bank-skel-${idx}-${colIdx}`}
-                              className="border-l border-[#f4f4f6] px-3 py-2"
-                            >
-                              <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
-                            </td>
-                          ))}
-                        </tr>
-                      ))
-                    ) : bankBookView.rows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={7}
-                          className="px-4 py-8 text-center text-[12px] font-normal text-[#8b8d94]"
-                        >
-                          No bank / RTGS / cheque entries in this date range.
-                        </td>
-                      </tr>
-                    ) : (
-                      bankBookView.rows.map((row, idx) => (
-                        <tr
-                          key={row.id}
-                          className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
-                        >
-                          <td className="px-3 py-2 text-[11.5px] text-[#8b8d94]">
-                            {idx + 1}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-[11.5px] text-[#3f3f46]">
-                            {formatDateReadable(row.date)}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-[12px] font-medium text-[#171717]">
-                            {row.particulars}
-                          </td>
-                          <td className="border-l border-[#f4f4f6] px-3 py-2 text-[11.5px] text-[#52525b]">
-                            {row.chequeCardNo || "—"}
-                          </td>
-                          <td className="border-l border-[#d1fae5] bg-[#ecfdf5]/35 px-3 py-2 text-right text-[12px] font-medium text-[#047857]">
-                            {row.credit > 0 ? row.credit.toFixed(2) : "—"}
-                          </td>
-                          <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/35 px-3 py-2 text-right text-[12px] font-medium text-[#9d174d]">
-                            {row.debit > 0 ? row.debit.toFixed(2) : "—"}
-                          </td>
-                          <td className="border-l border-[#fef3c7] bg-[#fffbeb]/50 px-3 py-2 text-right text-[12px] font-medium text-[#92400e]">
-                            {row.closingBalance.toFixed(2)}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Bank Footer Bar: Balance : | Totals | Bal. : */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e6e8eb] bg-[#fafafa] px-3.5 py-2.5 text-[12px]">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-[#1e3a8a]">Balance :</span>
-                  <span className="rounded border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#171717]">
-                    ₹ {bankBookView.openingBank.toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-[#991b1b]">▶ Totals</span>
-                  <span className="rounded border border-[#d1fae5] bg-[#ecfdf5] px-2.5 py-1 text-[11.5px] font-medium text-[#047857]">
-                    Credit: ₹ {bankBookView.totals.credit.toFixed(2)}
-                  </span>
-                  <span className="rounded border border-[#fce7f3] bg-[#fdf2f8] px-2.5 py-1 text-[11.5px] font-medium text-[#9d174d]">
-                    Debit: ₹ {bankBookView.totals.debit.toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-[#991b1b]">Bal. :</span>
-                  <span className="rounded border border-[#fde68a] bg-[#fffbeb] px-2.5 py-1 text-[12px] font-medium text-[#92400e]">
-                    ₹ {bankBookView.totals.closingBalance.toFixed(2)}
-                  </span>
-                </div>
-              </div>
-            </section>
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium text-[#171717]">
+                Opening Cash :
+              </span>
+              <span className="font-medium tabular-nums text-[#047857]">
+                {cashBookView.openingCash.toFixed(2)}
+              </span>
+            </div>
           </div>
 
-          {/* RIGHT PANE: CREDIT BALANCE */}
-          <aside
-            className={`flex flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white xl:col-span-3 print:mt-4 print:rounded-none print:border-[#d4d4d8] ${
+          {/* UPPER TABLE: Cash & UPI Book */}
+          <div className="min-h-[160px] flex-[1.2] overflow-auto border-b border-[#64748b] bg-[#9ca3af] print:min-h-0 print:flex-none print:overflow-visible print:bg-white">
+            <table className="w-full min-w-[880px] border-collapse bg-white text-left">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
+                  <th className="w-10 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Sno
+                  </th>
+                  <th className="w-24 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Date
+                  </th>
+                  <th className="w-26 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Type
+                  </th>
+                  <th className="min-w-[160px] border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Particulars
+                  </th>
+                  <th className="w-18 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    E.No
+                  </th>
+                  <th className="w-22 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    PP Jama
+                  </th>
+                  <th className="w-22 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    PP Karchu
+                  </th>
+                  <th className="w-24 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    PP Closing
+                  </th>
+                  <th className="w-22 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    Jama
+                  </th>
+                  <th className="w-22 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    Kharchu
+                  </th>
+                  <th className="w-24 px-2 py-1 text-right text-[11px] font-medium">
+                    Closing
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {busy ? (
+                  Array.from({ length: 4 }).map((_, idx) => (
+                    <tr
+                      key={`cb-skel-${idx}`}
+                      className="border-b border-[#cbd5e1] bg-white"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/35 px-2 py-1 text-[11px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      {Array.from({ length: 10 }).map((__, colIdx) => (
+                        <td
+                          key={`cb-skel-${idx}-${colIdx}`}
+                          className="border-r border-[#cbd5e1] px-2 py-1 last:border-r-0"
+                        >
+                          <div className="h-3 w-12 rounded bg-[#e2e8f0]" />
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                ) : cashBookView.rows.length === 0 ? (
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td
+                      colSpan={11}
+                      className="px-3 py-4 text-center text-[11.5px] text-[#64748b]"
+                    >
+                      No cash or UPI entries found between{" "}
+                      {formatDateReadable(fromDate)} and{" "}
+                      {formatDateReadable(toDate)}.
+                    </td>
+                  </tr>
+                ) : (
+                  cashBookView.rows.map((row, idx) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1 text-[11px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] text-[#334155]">
+                        {formatDateReadable(row.date)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] font-medium text-[#1e3a8a]">
+                        {row.type}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] font-medium text-[#171717]">
+                        {row.particulars}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] text-[#334155]">
+                        {row.entryNo || "—"}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/60 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#155e75]">
+                        {row.ppJama > 0 ? row.ppJama.toFixed(2) : ""}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/60 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#9d174d]">
+                        {row.ppKarchu > 0 ? row.ppKarchu.toFixed(2) : ""}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#e0f2fe]/65 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#0369a1]">
+                        {row.ppClosing.toFixed(2)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/60 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#047857]">
+                        {row.jama > 0 ? row.jama.toFixed(2) : ""}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/55 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#9d174d]">
+                        {row.kharchu > 0 ? row.kharchu.toFixed(2) : ""}
+                      </td>
+                      <td className="bg-[#fef9c3]/80 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#92400e]">
+                        {row.closing.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* MIDDLE 2-ROW SUMMARY STRIP (◆ TOTAL :) matching screenshot */}
+          <div className="shrink-0 border-b border-[#64748b] bg-white px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <span className="shrink-0 text-[11px] font-medium tracking-[0.03em] text-[#991b1b]">
+                &#9670; TOTAL :
+              </span>
+
+              <div className="grid flex-1 grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3 lg:grid-cols-5">
+                {/* Col 1: PP Jama & PP Karchu */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      PP Jama
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-1.5 text-[11px] font-medium tabular-nums text-[#0f172a]">
+                      {cashBookView.totals.ppJama.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      PP Karchu
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-1.5 text-[11px] font-medium tabular-nums text-[#0f172a]">
+                      {cashBookView.totals.ppKarchu.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Col 2: UPI CLOSING */}
+                <div className="space-y-1">
+                  <div className="flex h-6 items-center text-[11px] font-medium text-[#b91c1c]">
+                    UPI CLOSING
+                  </div>
+                  <div className="flex h-6 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-1.5 text-[11px] font-medium tabular-nums text-[#0369a1]">
+                    {cashBookView.totals.upiClosing.toFixed(2)}
+                  </div>
+                </div>
+
+                {/* Col 3: JAMA & KHARCHU */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      JAMA
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-1.5 text-[11px] font-medium tabular-nums text-[#047857]">
+                      {cashBookView.totals.jama.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      KHARCHU
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#f5c7cb] px-1.5 text-[11px] font-medium tabular-nums text-[#881337]">
+                      {cashBookView.totals.kharchu.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Col 4: CASH WDR & CASH DEP */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      CASH WDR
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-1.5 text-[11px] font-medium tabular-nums text-[#0f172a]">
+                      {cashBookView.totals.cashWdr.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      CASH DEP
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#f5c7cb] px-1.5 text-[11px] font-medium tabular-nums text-[#881337]">
+                      {cashBookView.totals.cashDep.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Col 5: HUID & CLOSING */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      HUID
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-1.5 text-[11px] font-medium tabular-nums text-[#0f172a]">
+                      {cashBookView.totals.huidCount}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <span className="shrink-0 font-medium text-[#b91c1c]">
+                      CLOSING
+                    </span>
+                    <div className="flex h-6 min-w-[74px] flex-1 items-center justify-end rounded-xs border border-[#64748b] bg-[#fef9c3] px-1.5 text-[11.5px] font-medium tabular-nums text-[#92400e]">
+                      {cashBookView.totals.closing.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* LOWER TABLE: Bank / Cheque / Card Book */}
+          <div
+            className={`min-h-[140px] flex-1 overflow-auto border-b border-[#64748b] bg-[#9ca3af] print:min-h-0 print:flex-none print:overflow-visible print:bg-white ${
               cashPrintOnly ? "print:hidden" : ""
             }`}
           >
-            <div className="flex items-center justify-between border-b border-[#e6e8eb] bg-[#fafafa] px-3.5 py-2.5">
-              <h2 className="text-[12.5px] font-medium tracking-[0.02em] text-[#171717]">
-                CREDIT BALANCE
-              </h2>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-[#52525b]">
-                <input
-                  type="checkbox"
-                  checked={totalOutstanding}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setTotalOutstanding(checked);
-                    void handleShow(fromDate, toDate, checked);
-                  }}
-                  className="h-3.5 w-3.5 rounded border-[#d4d4d8] accent-[#18a957]"
-                />
-                <span>2 Total Outstanding</span>
-              </label>
-            </div>
+            <table className="w-full min-w-[720px] border-collapse bg-white text-left">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
+                  <th className="w-11 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    SNo
+                  </th>
+                  <th className="w-26 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Date
+                  </th>
+                  <th className="min-w-[180px] border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Particulars
+                  </th>
+                  <th className="w-36 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Cheque \ Card No.
+                  </th>
+                  <th className="w-26 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    Credit
+                  </th>
+                  <th className="w-26 border-r border-[#94a3b8] px-2 py-1 text-right text-[11px] font-medium">
+                    Debit
+                  </th>
+                  <th className="w-32 px-2 py-1 text-right text-[11px] font-medium">
+                    Closing Balance
+                  </th>
+                </tr>
+              </thead>
 
-            <div className="flex-1 overflow-auto">
-              <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                    <th className="w-11 px-2.5 py-2 text-[11px] font-medium text-[#8b8d94]">
-                      Sno
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-2.5 py-2 text-[11.5px] font-medium text-[#27272a]">
-                      Customer Name
-                    </th>
-                    <th className="w-26 border-l border-[#f0f1f3] px-2.5 py-2 text-right text-[11.5px] font-medium text-[#27272a]">
-                      Balance Amt
-                    </th>
+              <tbody>
+                {busy ? (
+                  Array.from({ length: 3 }).map((_, idx) => (
+                    <tr
+                      key={`bank-skel-${idx}`}
+                      className="border-b border-[#cbd5e1] bg-white"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/35 px-2 py-1 text-[11px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      {Array.from({ length: 6 }).map((__, colIdx) => (
+                        <td
+                          key={`bank-skel-${idx}-${colIdx}`}
+                          className="border-r border-[#cbd5e1] px-2 py-1 last:border-r-0"
+                        >
+                          <div className="h-3 w-16 rounded bg-[#e2e8f0]" />
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                ) : bankBookView.rows.length === 0 ? (
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td
+                      colSpan={7}
+                      className="px-3 py-4 text-center text-[11.5px] text-[#64748b]"
+                    >
+                      No bank / RTGS / cheque entries in this date range.
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {busy ? (
-                    Array.from({ length: 6 }).map((_, idx) => (
-                      <tr
-                        key={`cred-skel-${idx}`}
-                        className="border-b border-[#f0f1f3] last:border-b-0"
-                      >
-                        <td className="px-2.5 py-2 text-[11.5px] text-[#a1a1aa]">
-                          {idx + 1}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-2.5 py-2">
-                          <div className="h-3.5 w-28 rounded bg-[#f4f4f5]" />
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-2.5 py-2">
-                          <div className="ml-auto h-3.5 w-14 rounded bg-[#f4f4f5]" />
-                        </td>
-                      </tr>
-                    ))
-                  ) : creditBalanceView.rows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={3}
-                        className="px-3 py-10 text-center text-[12px] font-normal text-[#8b8d94]"
-                      >
-                        No credit balances found.
+                ) : (
+                  bankBookView.rows.map((row, idx) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1 text-[11px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] text-[#334155]">
+                        {formatDateReadable(row.date)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] font-medium text-[#171717]">
+                        {row.particulars}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11px] text-[#52525b]">
+                        {row.chequeCardNo || "—"}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/60 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#047857]">
+                        {row.credit > 0 ? row.credit.toFixed(2) : ""}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/55 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#9d174d]">
+                        {row.debit > 0 ? row.debit.toFixed(2) : ""}
+                      </td>
+                      <td className="bg-[#fef9c3]/80 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#92400e]">
+                        {row.closingBalance.toFixed(2)}
                       </td>
                     </tr>
-                  ) : (
-                    creditBalanceView.rows.map((row, idx) => (
-                      <tr
-                        key={row.id}
-                        className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
-                      >
-                        <td className="px-2.5 py-2 text-[11.5px] text-[#8b8d94]">
-                          {idx + 1}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-2.5 py-2 text-[12px] font-medium text-[#171717]">
-                          {row.customerName}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-2.5 py-2 text-right text-[12px] font-medium text-[#9d174d]">
-                          {row.balanceAmt.toFixed(2)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Left Column Bottom Footer Strip: Balance : | Totals | Bal. : */}
+          <div
+            className={`flex shrink-0 flex-wrap items-center justify-between gap-3 bg-white px-4 py-1.5 text-[12px] ${
+              cashPrintOnly ? "print:hidden" : ""
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-[#1e3a8a]">Balance :</span>
+              <span className="font-medium tabular-nums text-[#171717]">
+                {bankBookView.openingBank.toFixed(2)}
+              </span>
             </div>
 
-            {/* Right Pane Bottom Footer: Cancel + Final Amt */}
-            <div className="flex items-center justify-between gap-2 border-t border-[#e6e8eb] bg-[#fafafa] px-3.5 py-2.5">
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[11.5px] font-normal text-[#3f3f46] hover:bg-[#f4f4f5] print:hidden"
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 font-medium text-[#b91c1c]">
+                &#9658; Totals
+              </span>
+              <div
+                title="Total Bank Credit"
+                className="flex h-6.5 w-24 items-center justify-end rounded-xs border border-[#64748b] bg-white px-1.5 text-[11.5px] font-medium tabular-nums text-[#047857]"
               >
-                Cancel
-              </button>
-
-              <div className="ml-auto flex items-center gap-2">
-                <span className="text-[11.5px] font-medium text-[#52525b]">
-                  Final Amt
-                </span>
-                <span className="rounded border border-[#fce7f3] bg-[#fdf2f8] px-2.5 py-1 text-[12px] font-medium text-[#9d174d]">
-                  ₹ {creditBalanceView.finalAmt.toFixed(2)}
-                </span>
+                {bankBookView.totals.credit.toFixed(2)}
+              </div>
+              <div
+                title="Total Bank Debit"
+                className="flex h-6.5 w-24 items-center justify-end rounded-xs border border-[#64748b] bg-white px-1.5 text-[11.5px] font-medium tabular-nums text-[#9d174d]"
+              >
+                {bankBookView.totals.debit.toFixed(2)}
+              </div>
+              <span className="ml-1.5 font-medium text-[#b91c1c]">Bal. :</span>
+              <div
+                title="Bank Closing Balance"
+                className="flex h-6.5 w-24 items-center justify-end rounded-xs border border-[#64748b] bg-[#fef9c3] px-1.5 text-[11.5px] font-medium tabular-nums text-[#92400e]"
+              >
+                {bankBookView.totals.closingBalance.toFixed(2)}
               </div>
             </div>
-          </aside>
+          </div>
         </div>
-      </main>
+
+        {/* RIGHT PANE: CREDIT BALANCE */}
+        <aside
+          className={`flex min-h-[260px] flex-col bg-[#9ca3af] lg:col-span-3 lg:min-h-0 print:mt-4 print:bg-white ${
+            cashPrintOnly ? "print:hidden" : ""
+          }`}
+        >
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#94a3b8] bg-white px-3 py-1.5">
+            <h2 className="text-[12.5px] font-medium tracking-[0.02em] text-[#991b1b]">
+              CREDIT BALANCE
+            </h2>
+            <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[#991b1b]">
+              <input
+                type="checkbox"
+                checked={totalOutstanding}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setTotalOutstanding(checked);
+                  void handleShow(fromDate, toDate, checked);
+                }}
+                className="h-3.5 w-3.5 rounded accent-[#18a957]"
+              />
+              <span>2 Total Outstanding</span>
+            </label>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-auto border-b border-[#64748b] print:overflow-visible">
+            <table className="w-full border-collapse bg-white text-left">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
+                  <th className="w-10 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Sno
+                  </th>
+                  <th className="border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                    Customer Name
+                  </th>
+                  <th className="w-24 px-2 py-1 text-right text-[11px] font-medium">
+                    Balance Amt
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {busy ? (
+                  Array.from({ length: 6 }).map((_, idx) => (
+                    <tr
+                      key={`cred-skel-${idx}`}
+                      className="border-b border-[#cbd5e1] bg-white"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/35 px-2 py-1 text-[11px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1">
+                        <div className="h-3 w-24 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="px-2 py-1">
+                        <div className="ml-auto h-3 w-12 rounded bg-[#e2e8f0]" />
+                      </td>
+                    </tr>
+                  ))
+                ) : creditBalanceView.rows.length === 0 ? (
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td
+                      colSpan={3}
+                      className="px-3 py-6 text-center text-[11.5px] text-[#64748b]"
+                    >
+                      No credit balances found.
+                    </td>
+                  </tr>
+                ) : (
+                  creditBalanceView.rows.map((row, idx) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1 text-[11px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] font-medium text-[#171717]">
+                        {row.customerName}
+                      </td>
+                      <td className="bg-[#f5c7cb]/45 px-2 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#881337]">
+                        {row.balanceAmt.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Right Pane Bottom Footer: Cancel + Final Amt */}
+          <div className="flex shrink-0 items-center justify-between gap-2 bg-white px-3 py-1.5">
+            <button
+              type="button"
+              onClick={handleReset}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[11.5px] font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0] print:hidden"
+            >
+              Cancel
+            </button>
+
+            <div className="ml-auto flex items-center gap-1.5">
+              <span className="text-[11.5px] font-medium text-[#1e3a8a]">
+                Final Amt
+              </span>
+              <div className="flex h-6.5 w-24 items-center justify-end rounded-xs border border-[#64748b] bg-white px-1.5 text-[11.5px] font-medium tabular-nums text-[#881337]">
+                {creditBalanceView.finalAmt.toFixed(2)}
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

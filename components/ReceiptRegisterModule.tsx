@@ -15,7 +15,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { serverGetDocs } from "@/lib/firestoreServer";
-import { PrintIcon, SubMenuIcon } from "@/components/Icons";
+import { PrintIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
@@ -497,395 +497,325 @@ export function ReceiptRegisterModule() {
   const loadingState = isLoading || isFetchingRange;
 
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa] print:bg-white">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4 print:hidden">
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-          <Link
-            href="/"
-            className="text-[#6b7280] transition-colors hover:text-[#171717]"
-          >
-            Overview
-          </Link>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">CRM</span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="truncate font-medium text-[#171717]">
-            Receipt Register
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+      {/* Top ERP Window Title Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white print:hidden">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            RECEIPT REGISTER
           </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 py-1 text-[11px] font-medium text-[#047857] sm:inline-flex">
+          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
             Hallmarking Bills Only
           </span>
-          <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            {activeTab === "bills" ? "Bills" : "Receipts"}:{" "}
-            <span className="font-medium text-[#171717]">
-              {activeTab === "bills"
-                ? displayedHallmarkBills.length
-                : displayedRows.length}
-            </span>
-          </span>
+
+          <div className="hidden items-center rounded border border-white/25 bg-black/15 p-0.5 text-[11px] md:inline-flex">
+            <button
+              type="button"
+              onClick={() => setActiveTab("receipts")}
+              className={`cursor-pointer rounded-xs px-2 py-0.5 transition-colors ${
+                activeTab === "receipts"
+                  ? "bg-white font-medium text-[#1e293b]"
+                  : "font-normal text-white/90 hover:text-white"
+              }`}
+            >
+              Receipts ({displayedRows.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("bills")}
+              className={`cursor-pointer rounded-xs px-2 py-0.5 transition-colors ${
+                activeTab === "bills"
+                  ? "bg-white font-medium text-[#1e293b]"
+                  : "font-normal text-white/90 hover:text-white"
+              }`}
+            >
+              Bills ({displayedHallmarkBills.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={loadingState}
+            onClick={() => void loadRange(fromDate, toDate, groupName, ledgerId)}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-3 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isFetchingRange ? "Loading..." : "Show"}
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
           >
-            <PrintIcon className="h-3.5 w-3.5 text-[#52525b]" />
+            <PrintIcon className="h-3 w-3" />
             <span>Print</span>
           </button>
           <Link
-            href="/crm/receipt"
-            className="inline-flex h-7 items-center rounded-md bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a]"
+            href="/"
+            className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
           >
-            + New Receipt
+            Exit
           </Link>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-5 print:p-0">
-        {/* Print-only Header */}
-        <div className="hidden border-b border-[#171717] pb-2 print:block">
-          <div className="flex items-center justify-between">
-            <h1 className="text-[16px] font-medium text-[#171717]">
-              SS Halmark — Receipt Register
-            </h1>
-            <span className="text-[11.5px] text-[#52525b]">
-              {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
-            </span>
-          </div>
-          <div className="mt-1 text-[11px] text-[#52525b]">
-            Group: {groupName} · Ledger:{" "}
-            {ledgerId
-              ? customers.find((c) => c.id === ledgerId)?.name ?? "Selected"
-              : "All"}
+      {/* Print-only Header */}
+      <div className="hidden border-b border-[#171717] pb-2 print:block">
+        <div className="flex items-center justify-between">
+          <h1 className="text-[16px] font-medium text-[#171717]">
+            SS Halmark — Receipt Register (Hallmarking Bills)
+          </h1>
+          <span className="text-[11.5px] text-[#52525b]">
+            {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
+          </span>
+        </div>
+        <div className="mt-1 text-[11px] text-[#52525b]">
+          Group: {groupName} · Ledger:{" "}
+          {ledgerId
+            ? customers.find((c) => c.id === ledgerId)?.name ?? "Selected"
+            : "All"}
+        </div>
+      </div>
+
+      {/* Compact Single-Row Filter Strip */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-[#cbd5e1] bg-white px-3 py-2 print:hidden">
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor="rr-group"
+            className="shrink-0 text-[12px] font-medium text-[#171717]"
+          >
+            Group Name
+          </label>
+          <div className="w-44">
+            <SearchableSelect
+              id="rr-group"
+              ariaLabel="Group Name"
+              value={groupName}
+              onChange={handleGroupChange}
+              options={groupOptions}
+              placeholder="All Ledgers"
+              searchPlaceholder="Search group..."
+              compact
+              advanceOnEnterSelect={false}
+            />
           </div>
         </div>
 
-        {/* Selection Filter Bar */}
-        <section className="rounded-lg border border-[#e6e8eb] bg-white p-4 print:hidden">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded border border-[#d1fae5] bg-[#ecfdf5] text-[#18a957]">
-                <SubMenuIcon name="clipboardList" className="h-3.5 w-3.5" />
-              </span>
-              <h1 className="text-[13.5px] font-medium text-[#171717]">
-                Receipt Register (Hallmarking Bills)
-              </h1>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="inline-flex rounded-md border border-[#e4e4e7] bg-[#fafafa] p-0.5 text-[11.5px]">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("receipts")}
-                  className={`cursor-pointer rounded px-2.5 py-1 font-medium transition-colors ${
-                    activeTab === "receipts"
-                      ? "bg-white text-[#171717] shadow-xs"
-                      : "text-[#6b7280] hover:text-[#171717]"
-                  }`}
-                >
-                  Receipts ({displayedRows.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("bills")}
-                  className={`cursor-pointer rounded px-2.5 py-1 font-medium transition-colors ${
-                    activeTab === "bills"
-                      ? "bg-white text-[#171717] shadow-xs"
-                      : "text-[#6b7280] hover:text-[#171717]"
-                  }`}
-                >
-                  Hallmarking Bills ({displayedHallmarkBills.length})
-                </button>
-              </div>
-            </div>
+        <div className="flex min-w-[240px] flex-1 items-center gap-2 sm:max-w-xs">
+          <label
+            htmlFor="rr-ledger"
+            className="shrink-0 text-[12px] font-medium text-[#171717]"
+          >
+            Ledger Name
+          </label>
+          <div className="min-w-0 flex-1">
+            <SearchableSelect
+              id="rr-ledger"
+              ariaLabel="Ledger Name"
+              value={ledgerId}
+              onChange={handleLedgerChange}
+              options={ledgerOptions}
+              placeholder="All Ledgers"
+              searchPlaceholder="Search ledger / customer..."
+              emptyMessage="No matching ledgers"
+              allowClear
+              compact
+              advanceOnEnterSelect={false}
+            />
           </div>
+        </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="rr-group"
-                className="text-[11.5px] font-medium text-[#52525b]"
-              >
-                Group Name
-              </label>
-              <SearchableSelect
-                id="rr-group"
-                ariaLabel="Group Name"
-                value={groupName}
-                onChange={handleGroupChange}
-                options={groupOptions}
-                placeholder="All Ledgers"
-                searchPlaceholder="Search group..."
-                advanceOnEnterSelect={false}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1 lg:col-span-2">
-              <label
-                htmlFor="rr-ledger"
-                className="text-[11.5px] font-medium text-[#52525b]"
-              >
-                Ledger Name
-              </label>
-              <SearchableSelect
-                id="rr-ledger"
-                ariaLabel="Ledger Name"
-                value={ledgerId}
-                onChange={handleLedgerChange}
-                options={ledgerOptions}
-                placeholder="All Ledgers"
-                searchPlaceholder="Search ledger / customer..."
-                emptyMessage="No matching ledgers"
-                allowClear
-                advanceOnEnterSelect={false}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="rr-from"
-                className="text-[11.5px] font-medium text-[#52525b]"
-              >
-                From
-              </label>
-              <CustomDatePicker
-                id="rr-from"
-                ariaLabel="From Date"
-                value={fromDate}
-                onChange={handleFromDateChange}
-                placeholder="From date"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="rr-to"
-                className="text-[11.5px] font-medium text-[#52525b]"
-              >
-                To
-              </label>
-              <CustomDatePicker
-                id="rr-to"
-                ariaLabel="To Date"
-                value={toDate}
-                onChange={handleToDateChange}
-                placeholder="To date"
-              />
-            </div>
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor="rr-from"
+            className="shrink-0 text-[12px] font-medium text-[#171717]"
+          >
+            From :
+          </label>
+          <div className="w-36">
+            <CustomDatePicker
+              id="rr-from"
+              ariaLabel="From Date"
+              value={fromDate}
+              onChange={handleFromDateChange}
+              placeholder="From date"
+              compact
+            />
           </div>
-        </section>
+        </div>
 
-        {/* Hallmarking Summary Strip */}
-        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
-            <div className="text-[11px] font-normal text-[#6b7280]">
-              Hallmarking Bills ({displayedHallmarkBills.length})
-            </div>
-            <div className="mt-0.5 text-[15px] font-medium tabular-nums text-[#171717]">
-              ₹ {billTotals.billed.toFixed(2)}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
-              {billTotals.recWeight.toFixed(3)} g · {billTotals.recPieces} pcs
-            </div>
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor="rr-to"
+            className="shrink-0 text-[12px] font-medium text-[#171717]"
+          >
+            To :
+          </label>
+          <div className="w-36">
+            <CustomDatePicker
+              id="rr-to"
+              ariaLabel="To Date"
+              value={toDate}
+              onChange={handleToDateChange}
+              placeholder="To date"
+              compact
+            />
           </div>
+        </div>
 
-          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
-            <div className="text-[11px] font-normal text-[#6b7280]">
-              Collected (RTGS + Cash)
-            </div>
-            <div className="mt-0.5 text-[15px] font-medium tabular-nums text-[#047857]">
-              ₹ {totals.grandTotal.toFixed(2)}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
-              RTGS ₹ {totals.rtgs.toFixed(2)} · Cash ₹{" "}
-              {totals.paidCash.toFixed(2)}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
-            <div className="text-[11px] font-normal text-[#6b7280]">
-              Discount Allowed
-            </div>
-            <div className="mt-0.5 text-[15px] font-medium tabular-nums text-[#155e75]">
-              ₹ {totals.discount.toFixed(2)}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
-              {displayedRows.length}{" "}
-              {displayedRows.length === 1 ? "receipt" : "receipts"}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-[#e6e8eb] bg-white px-3.5 py-2.5">
-            <div className="text-[11px] font-normal text-[#6b7280]">
-              Period Net Difference
-            </div>
-            <div
-              className={`mt-0.5 text-[15px] font-medium tabular-nums ${
+        <div className="ml-auto hidden items-center gap-2 text-[11px] text-[#52525b] xl:flex">
+          <span>
+            Billed:{" "}
+            <span className="font-medium text-[#171717]">
+              ₹{billTotals.billed.toFixed(2)}
+            </span>
+          </span>
+          <span className="text-[#cbd5e1]">|</span>
+          <span>
+            Net Diff:{" "}
+            <span
+              className={`font-medium ${
                 periodNetBalance > 0 ? "text-[#b45309]" : "text-[#047857]"
               }`}
             >
-              ₹ {periodNetBalance.toFixed(2)}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[#71717a]">
-              Billed minus Collected &amp; Discount
-            </div>
-          </div>
-        </section>
+              ₹{periodNetBalance.toFixed(2)}
+            </span>
+          </span>
+        </div>
+      </div>
 
-        {/* Register Data Table */}
-        <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
-          {activeTab === "bills" ? (
-            <div className="flex-1 overflow-x-auto">
-              <table className="w-full min-w-[780px] border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                    <th className="w-12 px-3.5 py-2 text-[11.5px] font-medium text-[#8b8d94]">
-                      Sno
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Bill No
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Bill Date
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
-                      Party / Licensee Name
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Rec Wt (g)
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Rec Pcs
-                    </th>
-                    <th className="border-l border-[#f0f1f3] px-3 py-2 text-right text-[12px] font-medium text-[#27272a]">
-                      Rej Pcs
-                    </th>
-                    <th className="border-l border-[#bbf7d0] bg-[#ecfdf5]/70 px-3 py-2 text-right text-[12px] font-medium text-[#047857]">
-                      Net Amount
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loadingState ? (
-                    Array.from({ length: 5 }).map((_, idx) => (
-                      <tr
-                        key={`hb-skel-${idx}`}
-                        className="border-b border-[#f0f1f3] last:border-b-0"
-                      >
-                        <td className="px-3.5 py-2.5 text-[12px] text-[#a1a1aa]">
-                          {idx + 1}
-                        </td>
-                        {Array.from({ length: 7 }).map((__, colIdx) => (
-                          <td
-                            key={`hb-skel-${idx}-${colIdx}`}
-                            className="border-l border-[#f4f4f6] px-3 py-2.5"
-                          >
-                            <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
-                          </td>
-                        ))}
-                      </tr>
-                    ))
-                  ) : displayedHallmarkBills.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={8}
-                        className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
-                      >
-                        No hallmarking bills found for the selected Group, Ledger, and Date range.
-                      </td>
-                    </tr>
-                  ) : (
-                    displayedHallmarkBills.map((bill, idx) => (
-                      <tr
-                        key={bill.id}
-                        className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
-                      >
-                        <td className="px-3.5 py-2.5 text-[12px] text-[#8b8d94]">
-                          {idx + 1}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
-                          {bill.billNo}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
-                          {formatDateReadable(bill.billDate)}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
-                          {bill.partyName || "—"}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#3f3f46]">
-                          {bill.recWeight.toFixed(3)}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#3f3f46]">
-                          {bill.recPieces}
-                        </td>
-                        <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#52525b]">
-                          {bill.rejectedPcs}
-                        </td>
-                        <td className="border-l border-[#bbf7d0] bg-[#ecfdf5]/35 px-3 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#047857]">
-                          ₹ {bill.netAmount.toFixed(2)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t border-[#e6e8eb] bg-[#fafafa] font-medium">
-                    <td colSpan={4} className="px-3.5 py-2.5 text-right text-[12px] uppercase tracking-[0.04em] text-[#52525b]">
-                      TOTAL :
-                    </td>
-                    <td className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#171717]">
-                      {billTotals.recWeight.toFixed(3)} g
-                    </td>
-                    <td className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] tabular-nums text-[#171717]">
-                      {billTotals.recPieces}
-                    </td>
-                    <td className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] text-[#52525b]">
-                      —
-                    </td>
-                    <td className="border-l border-[#bbf7d0] bg-[#ecfdf5]/70 px-3 py-2.5 text-right text-[12.5px] font-medium tabular-nums text-[#047857]">
-                      ₹ {billTotals.billed.toFixed(2)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          ) : (
-          <div className="flex-1 overflow-x-auto">
-            <table className="w-full min-w-[980px] border-collapse text-left">
-              <thead>
-                <tr className="border-b border-[#e6e8eb] bg-[#fafafa]">
-                  <th className="w-12 px-3.5 py-2 text-[11.5px] font-medium text-[#8b8d94]">
+      {/* Main ERP Gray Grid Container */}
+      <div className="mx-2 mt-2 flex min-h-0 flex-1 flex-col overflow-hidden border border-[#64748b] bg-[#9ca3af] print:mx-0 print:mt-2 print:overflow-visible print:border-[#d4d4d8] print:bg-white">
+        {activeTab === "bills" ? (
+          <div className="min-h-0 flex-1 overflow-auto print:overflow-visible">
+            <table className="w-full min-w-[780px] border-collapse bg-white text-left">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
+                  <th className="w-12 border-r border-[#94a3b8] px-2 py-1.5 text-[12px] font-medium">
                     Sno
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
+                    Bill No
+                  </th>
+                  <th className="border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
+                    Bill Date
+                  </th>
+                  <th className="border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
+                    Party / Licensee Name
+                  </th>
+                  <th className="border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[12px] font-medium">
+                    Rec Wt (g)
+                  </th>
+                  <th className="border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[12px] font-medium">
+                    Rec Pcs
+                  </th>
+                  <th className="border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[12px] font-medium">
+                    Rej Pcs
+                  </th>
+                  <th className="px-2.5 py-1.5 text-right text-[12px] font-medium">
+                    Net Amount
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {loadingState ? (
+                  Array.from({ length: 5 }).map((_, idx) => (
+                    <tr
+                      key={`hb-skel-${idx}`}
+                      className="border-b border-[#cbd5e1] bg-white"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/35 px-2 py-1.5 text-[11.5px] text-[#64748b]">
+                        {idx + 1}
+                      </td>
+                      {Array.from({ length: 7 }).map((__, colIdx) => (
+                        <td
+                          key={`hb-skel-${idx}-${colIdx}`}
+                          className="border-r border-[#cbd5e1] px-2.5 py-1.5 last:border-r-0"
+                        >
+                          <div className="h-3.5 w-16 rounded bg-[#e2e8f0]" />
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                ) : displayedHallmarkBills.length === 0 ? (
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td
+                      colSpan={8}
+                      className="px-4 py-6 text-center text-[12px] text-[#64748b]"
+                    >
+                      No hallmarking bills found for the selected criteria.
+                    </td>
+                  </tr>
+                ) : (
+                  displayedHallmarkBills.map((bill, idx) => (
+                    <tr
+                      key={bill.id}
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
+                    >
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/25 px-2 py-1.5 text-[12px] text-[#334155]">
+                        {idx + 1}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] font-medium text-[#171717]">
+                        {bill.billNo}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#334155]">
+                        {formatDateReadable(bill.billDate)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] font-medium text-[#171717]">
+                        {bill.partyName || "—"}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-right text-[12px] tabular-nums text-[#334155]">
+                        {bill.recWeight.toFixed(3)}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-right text-[12px] tabular-nums text-[#334155]">
+                        {bill.recPieces}
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-right text-[12px] tabular-nums text-[#52525b]">
+                        {bill.rejectedPcs}
+                      </td>
+                      <td className="bg-[#c7f5f5]/55 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#047857]">
+                        {bill.netAmount.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-auto print:overflow-visible">
+            <table className="w-full min-w-[960px] border-collapse bg-white text-left">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
+                  <th className="w-12 border-r border-[#94a3b8] px-2 py-1.5 text-[12px] font-medium">
+                    Sno
+                  </th>
+                  <th className="w-24 border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
                     Entry No
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
                     Date
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
                     Group Name
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="min-w-[180px] border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
                     Ledger Name
                   </th>
-                  <th className="border-l border-[#e0e7ff] bg-[#eef2ff]/70 px-3 py-2 text-right text-[12px] font-medium text-[#3730a3]">
+                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[12px] font-medium">
                     RTGS
                   </th>
-                  <th className="border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-3 py-2 text-right text-[12px] font-medium text-[#9d174d]">
+                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[12px] font-medium">
                     Paid Cash
                   </th>
-                  <th className="border-l border-[#cffafe] bg-[#ecfeff]/80 px-3 py-2 text-right text-[12px] font-medium text-[#155e75]">
+                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[12px] font-medium">
                     Discount
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="min-w-[160px] border-r border-[#94a3b8] px-2.5 py-1.5 text-[12px] font-medium">
                     Description
                   </th>
-                  <th className="border-l border-[#f0f1f3] px-3 py-2 text-[12px] font-medium text-[#27272a]">
+                  <th className="w-24 px-2.5 py-1.5 text-[12px] font-medium">
                     Paid Type
                   </th>
                 </tr>
@@ -896,125 +826,158 @@ export function ReceiptRegisterModule() {
                   Array.from({ length: 6 }).map((_, idx) => (
                     <tr
                       key={`rr-skel-${idx}`}
-                      className="border-b border-[#f0f1f3] last:border-b-0"
+                      className="border-b border-[#cbd5e1] bg-white"
                     >
-                      <td className="px-3.5 py-2.5 text-[12px] text-[#a1a1aa]">
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-1.5 text-[11.5px] text-[#334155]">
                         {idx + 1}
                       </td>
-                      {Array.from({ length: 9 }).map((__, colIdx) => (
-                        <td
-                          key={`rr-skel-${idx}-${colIdx}`}
-                          className="border-l border-[#f4f4f6] px-3 py-2.5"
-                        >
-                          <div className="h-3.5 w-20 rounded bg-[#f4f4f5]" />
-                        </td>
-                      ))}
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-12 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-20 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-20 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                        <div className="h-3.5 w-28 rounded bg-[#e2e8f0]" />
+                      </td>
+                      <td className="border-r border-[#cbd5e1] bg-[#c7c7f5]/60 px-2.5 py-1.5" />
+                      <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/60 px-2.5 py-1.5" />
+                      <td className="border-r border-[#cbd5e1] bg-[#c7f5f5]/60 px-2.5 py-1.5" />
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5" />
+                      <td className="px-2.5 py-1.5" />
                     </tr>
                   ))
                 ) : displayedRows.length === 0 ? (
-                  <tr>
+                  <tr className="border-b border-[#64748b] bg-white">
+                    <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2 text-[12px] text-[#334155]" />
                     <td
-                      colSpan={10}
-                      className="px-4 py-12 text-center text-[12.5px] font-normal text-[#8b8d94]"
+                      colSpan={4}
+                      className="border-r border-[#cbd5e1] px-3 py-2 text-[12px] text-[#64748b]"
                     >
-                      No receipt entries found for the selected Group, Ledger, and Date range.
+                      No receipt entries found for the selected Group, Ledger,
+                      and Date range.
                     </td>
+                    <td className="border-r border-[#cbd5e1] bg-[#c7c7f5]/60 px-2.5 py-2" />
+                    <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/60 px-2.5 py-2" />
+                    <td className="border-r border-[#cbd5e1] bg-[#c7f5f5]/60 px-2.5 py-2" />
+                    <td className="border-r border-[#cbd5e1] px-2.5 py-2" />
+                    <td className="px-2.5 py-2" />
                   </tr>
                 ) : (
                   displayedRows.map((row, idx) => (
                     <tr
                       key={row.id}
-                      className="border-b border-[#f0f1f3] transition-colors last:border-b-0 hover:bg-[#fafafa]"
+                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
                     >
-                      <td className="px-3.5 py-2.5 text-[12px] text-[#8b8d94]">
+                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1.5 text-[12px] text-[#334155]">
                         {idx + 1}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] font-medium text-[#171717]">
                         {row.entryNo}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#334155]">
                         {formatDateReadable(row.entryDate)}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#3f3f46]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#334155]">
                         {row.groupName}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12.5px] font-medium text-[#171717]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] font-medium text-[#171717]">
                         {row.ledgerName}
                       </td>
-                      <td className="border-l border-[#e0e7ff] bg-[#eef2ff]/40 px-3 py-2.5 text-right text-[12.5px] font-medium text-[#3730a3]">
-                        {row.rtgsAmount > 0 ? row.rtgsAmount.toFixed(2) : "—"}
+                      <td className="border-r border-[#cbd5e1] bg-[#c7c7f5]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#1e1b4b]">
+                        {row.rtgsAmount > 0 ? row.rtgsAmount.toFixed(2) : ""}
                       </td>
-                      <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/45 px-3 py-2.5 text-right text-[12.5px] font-medium text-[#9d174d]">
+                      <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#881337]">
                         {row.paidCashAmount > 0
                           ? row.paidCashAmount.toFixed(2)
-                          : "—"}
+                          : ""}
                       </td>
-                      <td className="border-l border-[#cffafe] bg-[#ecfeff]/45 px-3 py-2.5 text-right text-[12.5px] font-medium text-[#155e75]">
-                        {row.discount > 0 ? row.discount.toFixed(2) : "—"}
+                      <td className="border-r border-[#cbd5e1] bg-[#c7f5f5]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#164e63]">
+                        {row.discount > 0 ? row.discount.toFixed(2) : ""}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[12px] text-[#52525b]">
+                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#475569]">
                         {row.description || "—"}
                       </td>
-                      <td className="border-l border-[#f4f4f6] px-3 py-2.5 text-[11.5px]">
-                        <span
-                          className={`inline-flex rounded border px-2 py-0.5 font-medium ${
-                            row.paidType === "RTGS"
-                              ? "border-[#c7d2fe] bg-[#eef2ff] text-[#3730a3]"
-                              : "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
-                          }`}
-                        >
-                          {row.paidType}
-                        </span>
+                      <td className="px-2.5 py-1.5 text-[11.5px] font-medium text-[#1e3a8a]">
+                        {row.paidType}
                       </td>
                     </tr>
                   ))
                 )}
               </tbody>
-
-              {/* TOTAL Footer Row matching screenshot */}
-              <tfoot>
-                <tr className="border-t border-[#e6e8eb] bg-[#fafafa] font-medium">
-                  <td colSpan={4} className="px-3.5 py-2.5 print:hidden">
-                    <button
-                      type="button"
-                      onClick={handleResetFilters}
-                      className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#d4d4d8] bg-white px-3 text-[12px] font-normal text-[#3f3f46] hover:bg-[#f4f4f5]"
-                    >
-                      Reset
-                    </button>
-                  </td>
-                  <td
-                    colSpan={4}
-                    className="hidden px-3.5 py-2.5 print:table-cell"
-                  />
-                  <td className="px-3 py-2.5 text-right text-[12px] font-medium uppercase tracking-[0.04em] text-[#52525b]">
-                    TOTAL :
-                  </td>
-                  <td className="border-l border-[#e0e7ff] bg-[#eef2ff]/75 px-3 py-2.5 text-right text-[12.5px] font-medium text-[#3730a3]">
-                    ₹ {totals.rtgs.toFixed(2)}
-                  </td>
-                  <td className="border-l border-[#fce7f3] bg-[#fdf2f8]/80 px-3 py-2.5 text-right text-[12.5px] font-medium text-[#9d174d]">
-                    ₹ {totals.paidCash.toFixed(2)}
-                  </td>
-                  <td className="border-l border-[#cffafe] bg-[#ecfeff]/80 px-3 py-2.5 text-right text-[12.5px] font-medium text-[#155e75]">
-                    ₹ {totals.discount.toFixed(2)}
-                  </td>
-                  <td
-                    colSpan={2}
-                    className="border-l border-[#f0f1f3] px-3 py-2.5 text-right text-[12px] text-[#52525b]"
-                  >
-                    Grand Total:{" "}
-                    <span className="font-medium text-[#047857]">
-                      ₹ {totals.grandTotal.toFixed(2)}
-                    </span>
-                  </td>
-                </tr>
-              </tfoot>
             </table>
           </div>
-          )}
-        </section>
-      </main>
+        )}
+      </div>
+
+      {/* Bottom Total Footer Bar matching screenshot */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 bg-[#f4f4f6] px-4 py-2 print:border-t print:border-[#d4d4d8] print:bg-white">
+        <div className="flex items-center gap-2 print:hidden">
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="inline-flex h-7 min-w-[82px] cursor-pointer items-center justify-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[12px] font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0]"
+          >
+            Cancel
+          </button>
+          <Link
+            href="/crm/receipt"
+            className="inline-flex h-7 items-center rounded-sm border border-[#18a957]/40 bg-[#ecfdf5] px-3 text-[11.5px] font-medium text-[#047857] hover:bg-[#d1fae5]"
+          >
+            + New Receipt
+          </Link>
+        </div>
+
+        {activeTab === "bills" ? (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <span className="text-[12px] font-medium uppercase tracking-[0.03em] text-[#b91c1c]">
+              &#10132; BILL TOTAL :
+            </span>
+            <div className="flex h-7 w-24 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12px] font-medium tabular-nums text-[#171717]">
+              {billTotals.recWeight.toFixed(3)} g
+            </div>
+            <div className="flex h-7 w-20 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12px] font-medium tabular-nums text-[#171717]">
+              {billTotals.recPieces} pcs
+            </div>
+            <div className="flex h-7 w-28 items-center justify-end rounded-xs border border-[#64748b] bg-[#c7f5f5] px-2 text-[12.5px] font-medium tabular-nums text-[#047857]">
+              {billTotals.billed.toFixed(2)}
+            </div>
+          </div>
+        ) : (
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[12px] font-medium uppercase tracking-[0.03em] text-[#b91c1c]">
+              &#10132; TOTAL :
+            </span>
+            <div
+              title="RTGS Total"
+              className="flex h-7 w-28 items-center justify-end rounded-xs border border-[#64748b] bg-[#c7c7f5] px-2 text-[12px] font-medium tabular-nums text-[#1e1b4b]"
+            >
+              {totals.rtgs > 0 || displayedRows.length > 0
+                ? totals.rtgs.toFixed(2)
+                : ""}
+            </div>
+            <div
+              title="Paid Cash Total"
+              className="flex h-7 w-28 items-center justify-end rounded-xs border border-[#64748b] bg-[#f5c7cb] px-2 text-[12px] font-medium tabular-nums text-[#881337]"
+            >
+              {totals.paidCash > 0 || displayedRows.length > 0
+                ? totals.paidCash.toFixed(2)
+                : ""}
+            </div>
+            <div
+              title="Discount Total"
+              className="flex h-7 w-28 items-center justify-end rounded-xs border border-[#64748b] bg-[#c7f5f5] px-2 text-[12px] font-medium tabular-nums text-[#164e63]"
+            >
+              {totals.discount > 0 || displayedRows.length > 0
+                ? totals.discount.toFixed(2)
+                : ""}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
