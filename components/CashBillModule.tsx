@@ -219,8 +219,8 @@ export function CashBillModule() {
   const [cell, setCell] = useState("");
   const [seal, setSeal] = useState("");
 
-  // 2. Payment Type Options (Mandatory, no default) + Delivery Checkbox
-  const [paymentType, setPaymentType] = useState<PaymentType | "">("");
+  // 2. Payment Type Options (Credit selected by default) + Delivery Checkbox
+  const [paymentType, setPaymentType] = useState<PaymentType | "">("Credit");
   const [delivered, setDelivered] = useState(false);
 
   // 3. Item Details
@@ -532,7 +532,7 @@ export function CashBillModule() {
     setCustomerName("");
     setCell("");
     setSeal("");
-    setPaymentType("");
+    setPaymentType("Credit");
     setDelivered(false);
     setNoOfItems("");
     setTotalWeight("");
