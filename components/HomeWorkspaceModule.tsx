@@ -4,7 +4,52 @@ import { useMemo } from "react";
 import Link from "next/link";
 import { NAVIGATION_MENU } from "@/lib/navigation";
 import { useAuth } from "@/components/AuthProvider";
-import { ArrowRightIcon, SubMenuIcon } from "@/components/Icons";
+import { ArrowRightIcon, CategoryIcon, SubMenuIcon } from "@/components/Icons";
+
+const SUBMENU_CARD_SHADES = [
+  {
+    card: "border-[#bbf7d0] bg-[#ecfdf5] hover:border-[#34d399] hover:bg-[#d1fae5]/75",
+    iconBox: "border-[#a7f3d0] bg-white text-[#059669]",
+    text: "text-[#064e3b]",
+    arrow: "text-[#059669]",
+  },
+  {
+    card: "border-[#fde68a] bg-[#fffbeb] hover:border-[#f59e0b] hover:bg-[#fef3c7]/80",
+    iconBox: "border-[#fde68a] bg-white text-[#d97706]",
+    text: "text-[#78350f]",
+    arrow: "text-[#d97706]",
+  },
+  {
+    card: "border-[#bae6fd] bg-[#f0f9ff] hover:border-[#38bdf8] hover:bg-[#e0f2fe]/85",
+    iconBox: "border-[#bae6fd] bg-white text-[#0284c7]",
+    text: "text-[#0c4a6e]",
+    arrow: "text-[#0284c7]",
+  },
+  {
+    card: "border-[#ddd6fe] bg-[#f5f3ff] hover:border-[#a78bfa] hover:bg-[#ede9fe]/85",
+    iconBox: "border-[#ddd6fe] bg-white text-[#7c3aed]",
+    text: "text-[#4c1d95]",
+    arrow: "text-[#7c3aed]",
+  },
+  {
+    card: "border-[#fed7aa] bg-[#fff7ed] hover:border-[#fb923c] hover:bg-[#ffedd5]/85",
+    iconBox: "border-[#fed7aa] bg-white text-[#ea580c]",
+    text: "text-[#7c2d12]",
+    arrow: "text-[#ea580c]",
+  },
+  {
+    card: "border-[#99f6e4] bg-[#f0fdfa] hover:border-[#2dd4bf] hover:bg-[#ccfbf1]/75",
+    iconBox: "border-[#99f6e4] bg-white text-[#0d9488]",
+    text: "text-[#134e4a]",
+    arrow: "text-[#0d9488]",
+  },
+  {
+    card: "border-[#fecdd3] bg-[#fff1f2] hover:border-[#fb7185] hover:bg-[#ffe4e6]/80",
+    iconBox: "border-[#fecdd3] bg-white text-[#e11d48]",
+    text: "text-[#881337]",
+    arrow: "text-[#e11d48]",
+  },
+];
 
 export function HomeWorkspaceModule() {
   const { session, isSuperAdmin, canAccessPath } = useAuth();
@@ -23,132 +68,97 @@ export function HomeWorkspaceModule() {
     [visibleMenu]
   );
 
-  const roleDescription = isSuperAdmin
-    ? "Super Admin — Full Access (View, Add, Edit & Delete)"
+  const roleLabel = isSuperAdmin
+    ? "Super Admin"
     : session?.roleType === "admin"
-      ? "Admin — View & Entry Access (Edit & Delete restricted)"
-      : "Operator — Assigned Module Access (Edit & Delete restricted)";
+      ? "Admin (View & Entry)"
+      : "User";
 
   return (
-    <div className="flex flex-1 flex-col bg-[#fafafa]">
-      {/* Secondary Toolbar */}
-      <div className="flex h-11 w-full items-center justify-between border-b border-[#e6e8eb] bg-white px-4">
-        <div className="flex items-center gap-2 text-[12.5px]">
-          <span className="font-medium text-[#171717]">SS Halmark</span>
-          <span className="text-[#d4d4d8]">/</span>
-          <span className="text-[#6b7280]">All Accessible Modules</span>
+    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+      {/* Top Copper Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
+            DASHBOARD
+          </span>
+          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
+            {visibleMenu.length} Menus · {totalPages} Modules
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {canAccessPath("/utilities/settings") ? (
-            <Link
-              href="/utilities/settings"
-              className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#171717]"
-            >
-              Settings &amp; Indexes
-            </Link>
-          ) : null}
-          <span className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] text-[#52525b]">
-            {visibleMenu.length} Menus · {totalPages} Pages
+        <div className="flex shrink-0 items-center gap-2 text-[11px]">
+          <span className="rounded border border-white/30 bg-white/15 px-2.5 py-0.5 font-normal text-white">
+            {session?.email || "Authenticated"} · {roleLabel}
           </span>
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 p-4 sm:p-5">
-        <section className="rounded-lg border border-[#e6e8eb] bg-white px-5 py-4">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h1 className="text-[18px] font-medium tracking-[-0.01em] text-[#171717]">
-                SS Halmark Workspace
-              </h1>
-              <p className="mt-1 text-[13px] font-normal text-[#6b7280]">
-                {roleDescription}
-              </p>
-            </div>
-            <span
-              className={`inline-flex h-8 shrink-0 items-center rounded-md px-3.5 text-[12px] font-medium ${
-                isSuperAdmin
-                  ? "bg-[#18a957] text-white"
-                  : "border border-[#d4d4d8] bg-[#f4f4f5] text-[#27272a]"
-              }`}
-            >
-              {session?.email || "Authenticated"}
-            </span>
-          </div>
-        </section>
-
-        {/* Grouped Module Directory */}
+      {/* Main Menus with Color-Shaded Submenu Cards (no outer blue parent container) */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-5">
         {visibleMenu.length === 0 ? (
-          <div className="rounded-lg border border-[#e6e8eb] bg-white p-8 text-center text-[13px] text-[#6b7280]">
+          <div className="mx-auto max-w-md border border-[#d4d4d8] bg-white px-6 py-8 text-center text-[13px] text-[#52525b]">
             No modules are assigned to this account. Please contact the Super
             Admin.
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {visibleMenu.map((category) => (
-              <section
-                key={category.id}
-                className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white"
-              >
-                <div className="flex items-center justify-between border-b border-[#e6e8eb] bg-[#fafafa] px-4 py-3">
-                  <div>
-                    <h2 className="text-[13.5px] font-medium text-[#171717]">
-                      {category.label}
-                    </h2>
-                    <p className="mt-0.5 text-[12px] font-normal text-[#6b7280]">
-                      {category.description}
-                    </p>
-                  </div>
-                  <span className="shrink-0 rounded border border-[#e4e4e7] bg-white px-2 py-0.5 text-[11px] font-normal text-[#6b7280]">
-                    {category.items.length}{" "}
-                    {category.items.length === 1 ? "page" : "pages"}
+          <div className="mx-auto w-full max-w-[1440px] space-y-5">
+            {visibleMenu.map((category, catIdx) => (
+              <section key={category.id} className="space-y-2">
+                {/* Main Menu Heading */}
+                <div className="flex items-center gap-2 border-b border-[#e4e4e7] pb-1.5">
+                  <CategoryIcon
+                    id={category.id}
+                    className="h-4 w-4 text-[#c2410c]"
+                  />
+                  <h2 className="text-[13.5px] font-medium text-[#18181b]">
+                    {category.label}
+                  </h2>
+                  <span className="text-[11px] font-normal text-[#71717a]">
+                    ({category.items.length})
                   </span>
                 </div>
 
-                <div className="divide-y divide-[#f0f1f3]">
-                  {category.items.map((item) => (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      className="group flex items-center justify-between px-4 py-2.5 transition-colors hover:bg-[#fafafa]"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#eceef0] bg-[#fafafa] text-[#6b7280] transition-colors group-hover:border-[#bbf7d0] group-hover:bg-[#ecfdf5] group-hover:text-[#18a957]">
-                          <SubMenuIcon name={item.icon} className="h-3.5 w-3.5" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[13px] font-medium text-[#171717]">
+                {/* Submenu Color-Shaded Cards */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+                  {category.items.map((item, itemIdx) => {
+                    const shade =
+                      SUBMENU_CARD_SHADES[
+                        (catIdx * 2 + itemIdx) % SUBMENU_CARD_SHADES.length
+                      ];
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        className={`group flex items-center justify-between gap-2.5 rounded-md border px-3 py-2.5 shadow-2xs transition-colors ${shade.card}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded border ${shade.iconBox}`}
+                          >
+                            <SubMenuIcon
+                              name={item.icon}
+                              className="h-3.5 w-3.5"
+                            />
+                          </span>
+                          <span
+                            className={`truncate text-[12.5px] font-medium ${shade.text}`}
+                          >
                             {item.label}
-                          </div>
-                          <div className="truncate text-[11.5px] font-normal text-[#8b8d94]">
-                            {item.description}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="ml-3 flex shrink-0 items-center gap-2.5">
-                        {item.ready ? (
-                          <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[11px] font-medium text-[#047857]">
-                            Active
                           </span>
-                        ) : (
-                          <span className="rounded border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[11px] font-normal text-[#6b7280]">
-                            Coming Soon
-                          </span>
-                        )}
-                        <span className="flex h-6 w-6 items-center justify-center rounded border border-[#e6e8eb] text-[#9ca3af] transition-colors group-hover:border-[#d4d4d8] group-hover:text-[#171717]">
-                          <ArrowRightIcon className="h-3 w-3" />
                         </span>
-                      </div>
-                    </Link>
-                  ))}
+                        <ArrowRightIcon
+                          className={`h-3.5 w-3.5 shrink-0 opacity-70 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100 ${shade.arrow}`}
+                        />
+                      </Link>
+                    );
+                  })}
                 </div>
               </section>
             ))}
           </div>
         )}
-      </main>
+      </div>
     </div>
   );
 }

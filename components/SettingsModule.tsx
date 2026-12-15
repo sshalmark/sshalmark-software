@@ -236,6 +236,9 @@ export function SettingsModule() {
         "settings/info"
       );
       setInfo(payload);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("ss-halmark-settings-updated"));
+      }
       if (logoPreviewUrl) {
         URL.revokeObjectURL(logoPreviewUrl);
       }

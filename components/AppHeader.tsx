@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -8,6 +9,7 @@ import {
   NAVIGATION_MENU,
   type MenuCategoryId,
 } from "@/lib/navigation";
+import { fetchBusinessSettings } from "@/lib/settings";
 import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import {
   ArrowRightIcon,
@@ -35,6 +37,32 @@ export function AppHeader() {
   const [searchQuery, setSearchQuery] = useState("");
   const debouncedQuery = useDebouncedValue(searchQuery, 120);
   const [openMenuId, setOpenMenuId] = useState<MenuCategoryId | null>(null);
+  const [brandLogoUrl, setBrandLogoUrl] = useState("");
+  const [brandCompanyName, setBrandCompanyName] = useState("SS Halmark");
+
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+
+    const loadBrand = () => {
+      fetchBusinessSettings()
+        .then((settings) => {
+          if (!active) return;
+          setBrandLogoUrl(settings.info.logoUrl.trim());
+          setBrandCompanyName(
+            settings.info.companyName.trim() || "SS Halmark"
+          );
+        })
+        .catch(() => undefined);
+    };
+
+    loadBrand();
+    window.addEventListener("ss-halmark-settings-updated", loadBrand);
+    return () => {
+      active = false;
+      window.removeEventListener("ss-halmark-settings-updated", loadBrand);
+    };
+  }, [session]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const navContainerRef = useRef<HTMLElement>(null);
@@ -86,6 +114,7 @@ export function AppHeader() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!event.key) return;
       if (event.key === "Escape") {
         clearHoverTimer();
         setOpenMenuId(null);
@@ -189,12 +218,21 @@ export function AppHeader() {
             <Link
               href="/"
               onClick={closeAllMenus}
-              className="flex shrink-0 items-center gap-2 rounded-md py-1 pr-1 text-[13.5px] font-medium tracking-[-0.01em] text-[#171717] transition-opacity hover:opacity-85"
+              className="flex shrink-0 items-center gap-2 py-1 pr-1 text-[13.5px] font-medium tracking-[-0.01em] text-[#171717] transition-opacity hover:opacity-85 border-0 outline-none focus:outline-none"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[#d1fae5] bg-[#ecfdf5]">
-                <BrandMark className="h-3.5 w-3.5" />
-              </span>
-              <span>SS Halmark</span>
+              {brandLogoUrl ? (
+                <Image
+                  src={brandLogoUrl}
+                  alt={brandCompanyName}
+                  width={110}
+                  height={32}
+                  unoptimized
+                  className="h-8 w-auto max-w-[120px] shrink-0 object-contain border-0 outline-none"
+                />
+              ) : (
+                <BrandMark className="h-5 w-5 shrink-0 border-0 outline-none" />
+              )}
+              {/* <span>{brandCompanyName}</span> */}
             </Link>
 
             <nav

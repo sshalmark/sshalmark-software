@@ -3,7 +3,7 @@ import { Sora } from "next/font/google";
 import { AuthProvider } from "@/components/AuthProvider";
 import { DevToolsGuard } from "@/components/DevToolsGuard";
 import { AppHeader } from "@/components/AppHeader";
-import { AppSidebar } from "@/components/AppSidebar";
+// import { AppSidebar } from "@/components/AppSidebar";
 import { ToastProvider } from "@/components/ToastProvider";
 import { PrinterProvider } from "@/components/PrinterProvider";
 import { GlobalInputGuards } from "@/components/GlobalInputGuards";
@@ -35,7 +35,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <GlobalInputGuards />
               <AppHeader />
               <div className="flex flex-1">
-                <AppSidebar />
+                {/* <AppSidebar /> */}
                 <div className="flex min-w-0 flex-1 flex-col">{children}</div>
               </div>
             </PrinterProvider>

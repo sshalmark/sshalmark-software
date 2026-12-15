@@ -16,6 +16,7 @@ export function DevToolsGuard() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!event.key) return;
       const key = event.key.toUpperCase();
       const hasCtrlOrMeta = event.ctrlKey || event.metaKey;
 
