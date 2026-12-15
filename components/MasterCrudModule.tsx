@@ -31,6 +31,7 @@ import {
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { getPageMetaByPath } from "@/lib/navigation";
+import { useAuth } from "@/components/AuthProvider";
 import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { useToast } from "@/components/ToastProvider";
@@ -134,6 +135,7 @@ export function MasterCrudModule({
 }: MasterCrudModuleProps) {
   const meta = getPageMetaByPath(pagePath);
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   const [formValues, setFormValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(fields.map((f) => [f.key, ""]))
@@ -215,6 +217,10 @@ export function MasterCrudModule({
   };
 
   const handleStartEdit = (record: MasterRecord) => {
+    if (!isSuperAdmin) {
+      toast.error(`Only Super Admin can edit ${entityPlural.toLowerCase()}.`);
+      return;
+    }
     setEditingId(record.id);
     setFormValues(
       Object.fromEntries(fields.map((f) => [f.key, record.values[f.key] ?? ""]))
@@ -246,6 +252,10 @@ export function MasterCrudModule({
     event.preventDefault();
     if (isSubmittingRef.current) return;
 
+    if (editingId && !isSuperAdmin) {
+      toast.error(`Only Super Admin can edit ${entityPlural.toLowerCase()}.`);
+      return;
+    }
     const trimmedValues: Record<string, string> = {};
     for (const field of fields) {
       const value = (formValues[field.key] ?? "").trim();
@@ -343,7 +353,10 @@ export function MasterCrudModule({
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
     setFetchError(null);
 
@@ -458,31 +471,35 @@ export function MasterCrudModule({
           >
             Add
           </button>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => setLookupOpen(true)}
-            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-          >
-            Modify
-          </button>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => {
-              if (editingId) {
-                const current = items.find((r) => r.id === editingId);
-                if (current) {
-                  setDeleteTarget(current);
-                  return;
-                }
-              }
-              setLookupOpen(true);
-            }}
-            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-          >
-            Delete
-          </button>
+          {isSuperAdmin ? (
+            <>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => setLookupOpen(true)}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+              >
+                Modify
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  if (editingId) {
+                    const current = items.find((r) => r.id === editingId);
+                    if (current) {
+                      setDeleteTarget(current);
+                      return;
+                    }
+                  }
+                  setLookupOpen(true);
+                }}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+              >
+                Delete
+              </button>
+            </>
+          ) : null}
           <Link
             href="/"
             className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"

@@ -38,6 +38,7 @@ import {
   buildHuidTokenEscPosPayload,
   openBrowserHuidThermalPrint,
 } from "@/lib/thermalPrinter";
+import { useAuth } from "@/components/AuthProvider";
 import { PrintIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
@@ -148,6 +149,7 @@ function mapDocToToken(
 
 export function HuidTokenModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
   const {
     connectedPrinter,
     rememberedPrinter,
@@ -389,6 +391,10 @@ export function HuidTokenModule() {
   };
 
   const handleStartEdit = (row: HuidTokenRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit HUID Tokens.");
+      return;
+    }
     setEditingId(row.id);
     setBillNo(row.billNo);
     setTokenDate(row.tokenDate);
@@ -413,6 +419,10 @@ export function HuidTokenModule() {
     event.preventDefault();
     if (isSubmittingRef.current) return;
 
+    if (editingId && !isSuperAdmin) {
+      toast.error("Only Super Admin can update HUID Tokens.");
+      return;
+    }
     if (!billNo.trim()) {
       toast.error("Bill No. is required.");
       firstFieldRef.current?.focus();
@@ -534,7 +544,10 @@ export function HuidTokenModule() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
 
     try {
@@ -745,40 +758,44 @@ export function HuidTokenModule() {
             >
               Entry
             </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => {
-                const target =
-                  todayTokens.find((t) => t.id === selectedRowId) ??
-                  displayedTokens[0];
-                if (!target) {
-                  toast.info("No token available in the list to modify.");
-                  return;
-                }
-                handleStartEdit(target);
-              }}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Modify
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => {
-                const target = todayTokens.find(
-                  (t) => t.id === (editingId ?? selectedRowId)
-                );
-                if (!target) {
-                  toast.info("Select a token row on the right to delete.");
-                  return;
-                }
-                setDeleteTarget(target);
-              }}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Delete
-            </button>
+            {isSuperAdmin ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    const target =
+                      todayTokens.find((t) => t.id === selectedRowId) ??
+                      displayedTokens[0];
+                    if (!target) {
+                      toast.info("No token available in the list to modify.");
+                      return;
+                    }
+                    handleStartEdit(target);
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Modify
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    const target = todayTokens.find(
+                      (t) => t.id === (editingId ?? selectedRowId)
+                    );
+                    if (!target) {
+                      toast.info("Select a token row on the right to delete.");
+                      return;
+                    }
+                    setDeleteTarget(target);
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Delete
+                </button>
+              </>
+            ) : null}
             <Link
               href="/"
               className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"

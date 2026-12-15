@@ -28,6 +28,7 @@ import {
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
+import { useAuth } from "@/components/AuthProvider";
 import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
@@ -157,6 +158,7 @@ function mapDocToVoucher(
 
 export function ExpensesModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   // Reference & recent records
   const [customerNames, setCustomerNames] = useState<string[]>([]);
@@ -332,6 +334,10 @@ export function ExpensesModule() {
   };
 
   const handleStartEdit = (row: ExpenseVoucherRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit Expense Vouchers.");
+      return;
+    }
     setEditingId(row.id);
     setVoucherNo(row.voucherNo);
     setExpenseDate(row.expenseDate);
@@ -349,6 +355,10 @@ export function ExpensesModule() {
     event.preventDefault();
     if (isSubmittingRef.current) return;
 
+    if (editingId && !isSuperAdmin) {
+      toast.error("Only Super Admin can update Expense Vouchers.");
+      return;
+    }
     if (!expenseDate) {
       toast.error("Please select a Date.");
       return;
@@ -486,7 +496,10 @@ export function ExpensesModule() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
 
     try {
@@ -575,29 +588,33 @@ export function ExpensesModule() {
             >
               Entry
             </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => setVoucherListOpen(true)}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Modify ({recentVouchers.length})
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => {
-                if (editingId) {
-                  const found = recentVouchers.find((v) => v.id === editingId);
-                  if (found) setDeleteTarget(found);
-                } else {
-                  setVoucherListOpen(true);
-                }
-              }}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Delete
-            </button>
+            {isSuperAdmin ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => setVoucherListOpen(true)}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Modify ({recentVouchers.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    if (editingId) {
+                      const found = recentVouchers.find((v) => v.id === editingId);
+                      if (found) setDeleteTarget(found);
+                    } else {
+                      setVoucherListOpen(true);
+                    }
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Delete
+                </button>
+              </>
+            ) : null}
             <Link
               href="/views/expenses-register"
               className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
@@ -870,13 +887,15 @@ export function ExpensesModule() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setVoucherListOpen(true)}
-              className="cursor-pointer text-[11.5px] font-medium text-[#1e3a8a] hover:underline"
-            >
-              Browse / Modify Vouchers ({recentVouchers.length}) &rarr;
-            </button>
+            {isSuperAdmin ? (
+              <button
+                type="button"
+                onClick={() => setVoucherListOpen(true)}
+                className="cursor-pointer text-[11.5px] font-medium text-[#1e3a8a] hover:underline"
+              >
+                Browse / Modify Vouchers ({recentVouchers.length}) &rarr;
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuth } from "@/components/AuthProvider";
 import { CloseIcon, EditIcon, TrashIcon } from "@/components/Icons";
 
 export function EditActionButton({
@@ -11,6 +12,8 @@ export function EditActionButton({
   label?: string;
   disabled?: boolean;
 }) {
+  const { isSuperAdmin } = useAuth();
+  if (!isSuperAdmin) return null;
   return (
     <button
       type="button"
@@ -34,6 +37,8 @@ export function DeleteActionButton({
   label?: string;
   disabled?: boolean;
 }) {
+  const { isSuperAdmin } = useAuth();
+  if (!isSuperAdmin) return null;
   return (
     <button
       type="button"

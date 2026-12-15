@@ -19,6 +19,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { createWriteBatch, serverGetDocs } from "@/lib/firestoreServer";
+import { useAuth } from "@/components/AuthProvider";
 import { DeleteActionButton } from "@/components/ActionButtons";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
@@ -139,6 +140,7 @@ async function fetchOpeningsForTypeAndDate(
 
 export function CustomerOpeningModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   const [billType, setBillType] = useState<OpeningBillType>("CASH BILL");
   const [openingDate, setOpeningDate] = useState("");
@@ -348,6 +350,10 @@ export function CustomerOpeningModule() {
   };
 
   const handleRemoveRow = (row: OpeningGridRow) => {
+    if (row.docId && !isSuperAdmin) {
+      toast.error("Only Super Admin can delete saved opening entries.");
+      return;
+    }
     setRows((prev) => prev.filter((r) => r.localKey !== row.localKey));
     if (row.docId) {
       setDeletedDocIds((prev) =>
@@ -625,16 +631,18 @@ export function CustomerOpeningModule() {
                   <th className="w-[140px] border-r border-b border-[#64748b] px-2.5 py-1 text-right">
                     Amount
                   </th>
-                  <th className="w-16 border-b border-[#64748b] px-2 py-1 text-center">
-                    Del
-                  </th>
+                  {isSuperAdmin ? (
+                    <th className="w-16 border-b border-[#64748b] px-2 py-1 text-center">
+                      Del
+                    </th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody className="text-[11.5px] text-[#18181b]">
                 {isLoading ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={isSuperAdmin ? 5 : 4}
                       className="bg-white py-6 text-center text-[#52525b]"
                     >
                       Loading opening balances...
@@ -654,7 +662,9 @@ export function CustomerOpeningModule() {
                     <td className="border-r border-b border-[#a1a1aa] bg-[#fefce8] px-2.5 py-1 text-right tabular-nums text-[#9ca3af]">
                       0.00
                     </td>
-                    <td className="border-b border-[#a1a1aa] bg-white px-2 py-1" />
+                    {isSuperAdmin ? (
+                      <td className="border-b border-[#a1a1aa] bg-white px-2 py-1" />
+                    ) : null}
                   </tr>
                 ) : (
                   rows.map((row, idx) => (
@@ -680,15 +690,17 @@ export function CustomerOpeningModule() {
                       <td className="border-r border-b border-[#a1a1aa] bg-[#fefce8] px-2.5 py-1 text-right tabular-nums">
                         {row.amount.toFixed(2)}
                       </td>
-                      <td
-                        className="border-b border-[#a1a1aa] bg-white px-2 py-1 text-center"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <DeleteActionButton
-                          label={`Remove ${row.customerName}`}
-                          onClick={() => handleRemoveRow(row)}
-                        />
-                      </td>
+                      {isSuperAdmin ? (
+                        <td
+                          className="border-b border-[#a1a1aa] bg-white px-2 py-1 text-center"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <DeleteActionButton
+                            label={`Remove ${row.customerName}`}
+                            onClick={() => handleRemoveRow(row)}
+                          />
+                        </td>
+                      ) : null}
                     </tr>
                   ))
                 )}

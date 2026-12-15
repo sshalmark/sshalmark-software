@@ -31,6 +31,7 @@ import {
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { fetchBusinessSettings } from "@/lib/settings";
+import { useAuth } from "@/components/AuthProvider";
 import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
@@ -276,6 +277,7 @@ async function fetchHallmarkingLedgerState(
 
 export function ReceiptModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   // Reference data
   const [customers, setCustomers] = useState<CustomerWithCategory[]>([]);
@@ -524,6 +526,10 @@ export function ReceiptModule() {
   };
 
   const handleStartEdit = (row: ReceiptRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit Receipts.");
+      return;
+    }
     setEditingId(row.id);
     setEntryNo(row.entryNo);
     setEntryDate(row.entryDate);
@@ -554,6 +560,10 @@ export function ReceiptModule() {
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isSubmittingRef.current) return;
+    if (editingId && !isSuperAdmin) {
+      toast.error("Only Super Admin can update Receipts.");
+      return;
+    }
 
     if (!entryNo.trim()) {
       toast.error("Entry No. is required.");
@@ -662,7 +672,10 @@ export function ReceiptModule() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
 
     try {
@@ -754,29 +767,33 @@ export function ReceiptModule() {
             >
               Add
             </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => setHistoryOpen(true)}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Modify ({recentReceipts.length})
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => {
-                if (editingId) {
-                  const found = recentReceipts.find((r) => r.id === editingId);
-                  if (found) setDeleteTarget(found);
-                } else {
-                  setHistoryOpen(true);
-                }
-              }}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Delete
-            </button>
+            {isSuperAdmin ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => setHistoryOpen(true)}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Modify ({recentReceipts.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    if (editingId) {
+                      const found = recentReceipts.find((r) => r.id === editingId);
+                      if (found) setDeleteTarget(found);
+                    } else {
+                      setHistoryOpen(true);
+                    }
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Delete
+                </button>
+              </>
+            ) : null}
             <Link
               href="/crm/receipt-register"
               className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"

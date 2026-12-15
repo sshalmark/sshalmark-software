@@ -21,7 +21,8 @@ import {
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { createSecondaryAuthUser, db } from "@/lib/firebase";
+import { sha256Hex } from "@/lib/cryptoSession";
 import {
   serverAddDoc,
   serverDeleteDoc,
@@ -30,6 +31,8 @@ import {
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
+import { ALL_SUBMENU_ITEMS, NAVIGATION_MENU } from "@/lib/navigation";
+import { useAuth } from "@/components/AuthProvider";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { useToast } from "@/components/ToastProvider";
@@ -41,28 +44,12 @@ const ConfirmDeleteModal = dynamic(
 
 const PAGE_SIZE = 24;
 
-const ROLE_OPTIONS: SelectOption[] = [
-  { value: "Admin", label: "Admin" },
-  { value: "Manager", label: "Manager" },
-  { value: "Operator", label: "Operator" },
-  { value: "Accountant", label: "Accountant" },
-  { value: "Billing Staff", label: "Billing Staff" },
-];
-
 const STATUS_OPTIONS: SelectOption[] = [
   { value: "Active", label: "Active" },
   { value: "Inactive", label: "Inactive" },
 ];
 
-const PERMISSION_MODULES = [
-  { key: "masters", label: "Masters" },
-  { key: "transactions", label: "Transactions" },
-  { key: "crm", label: "CRM" },
-  { key: "views", label: "Views" },
-  { key: "utilities", label: "Utilities" },
-] as const;
-
-type PermissionKey = (typeof PERMISSION_MODULES)[number]["key"];
+const ALL_MENU_PATHS = ALL_SUBMENU_ITEMS.map((item) => item.href);
 
 interface UserAccountForm {
   username: string;
@@ -71,22 +58,21 @@ interface UserAccountForm {
   mobileNo: string;
   passcode: string;
   status: string;
-  permissions: Record<PermissionKey, boolean>;
+  allowedPaths: string[];
 }
 
-interface UserAccountRecord extends UserAccountForm {
+interface UserAccountRecord {
   id: string;
+  authUid?: string;
+  username: string;
+  fullName: string;
+  role: string;
+  mobileNo: string;
+  status: string;
+  allowedPaths: string[];
   createdAtMs: number;
   snapshot?: QueryDocumentSnapshot<DocumentData>;
 }
-
-const DEFAULT_PERMISSIONS: Record<PermissionKey, boolean> = {
-  masters: true,
-  transactions: true,
-  crm: true,
-  views: true,
-  utilities: false,
-};
 
 const INITIAL_FORM: UserAccountForm = {
   username: "",
@@ -95,8 +81,12 @@ const INITIAL_FORM: UserAccountForm = {
   mobileNo: "",
   passcode: "",
   status: "Active",
-  permissions: { ...DEFAULT_PERMISSIONS },
+  allowedPaths: [],
 };
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
 
 function extractCreatedAtMs(raw: unknown): number {
   if (raw instanceof Timestamp) return raw.toMillis();
@@ -112,27 +102,43 @@ function extractCreatedAtMs(raw: unknown): number {
   return Date.now();
 }
 
+function deriveCategoryMap(allowedPaths: string[]): Record<string, boolean> {
+  const pathSet = new Set(allowedPaths);
+  const out: Record<string, boolean> = {};
+  for (const cat of NAVIGATION_MENU) {
+    out[cat.id] = cat.items.some((item) => pathSet.has(item.href));
+  }
+  return out;
+}
+
 function mapDocToUserAccount(
   docSnap: QueryDocumentSnapshot<DocumentData>
 ): UserAccountRecord {
   const d = docSnap.data();
-  const rawPerms = (d.permissions ?? {}) as Record<string, unknown>;
+  let allowedPaths: string[] = [];
+
+  if (Array.isArray(d.allowedPaths)) {
+    allowedPaths = d.allowedPaths
+      .map((p) => String(p).trim())
+      .filter((p) => p.startsWith("/"));
+  } else if (d.permissions && typeof d.permissions === "object") {
+    const rawPerms = d.permissions as Record<string, unknown>;
+    for (const cat of NAVIGATION_MENU) {
+      if (rawPerms[cat.id] === true) {
+        allowedPaths.push(...cat.items.map((item) => item.href));
+      }
+    }
+  }
 
   return {
     id: docSnap.id,
-    username: String(d.username ?? d.name ?? "").trim(),
+    authUid: typeof d.authUid === "string" ? d.authUid : undefined,
+    username: String(d.email ?? d.username ?? d.name ?? "").trim(),
     fullName: String(d.fullName ?? d.displayName ?? "").trim(),
     role: String(d.role ?? "Operator").trim() || "Operator",
     mobileNo: String(d.mobileNo ?? "").trim(),
-    passcode: String(d.passcode ?? "").trim(),
     status: d.status === "Inactive" ? "Inactive" : "Active",
-    permissions: {
-      masters: rawPerms.masters !== false,
-      transactions: rawPerms.transactions !== false,
-      crm: rawPerms.crm !== false,
-      views: rawPerms.views !== false,
-      utilities: Boolean(rawPerms.utilities),
-    },
+    allowedPaths,
     createdAtMs: extractCreatedAtMs(d.createdAt),
     snapshot: docSnap,
   };
@@ -165,6 +171,7 @@ async function fetchUserAccountsPage(
 
 export function UserAccountsModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   const [form, setForm] = useState<UserAccountForm>(INITIAL_FORM);
   const [showPasscode, setShowPasscode] = useState(false);
@@ -235,20 +242,40 @@ export function UserAccountsModule() {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
-  const togglePermission = (key: PermissionKey) => {
+  const toggleSubmenuPath = (href: string) => {
     setForm((prev) => ({
       ...prev,
-      permissions: {
-        ...prev.permissions,
-        [key]: !prev.permissions[key],
-      },
+      allowedPaths: prev.allowedPaths.includes(href)
+        ? prev.allowedPaths.filter((p) => p !== href)
+        : [...prev.allowedPaths, href],
     }));
+  };
+
+  const toggleCategoryGroup = (categoryPaths: string[]) => {
+    setForm((prev) => {
+      const allSelected = categoryPaths.every((p) =>
+        prev.allowedPaths.includes(p)
+      );
+      if (allSelected) {
+        return {
+          ...prev,
+          allowedPaths: prev.allowedPaths.filter(
+            (p) => !categoryPaths.includes(p)
+          ),
+        };
+      }
+      const nextSet = new Set([...prev.allowedPaths, ...categoryPaths]);
+      return {
+        ...prev,
+        allowedPaths: Array.from(nextSet),
+      };
+    });
   };
 
   const resetForm = () => {
     setForm({
       ...INITIAL_FORM,
-      permissions: { ...DEFAULT_PERMISSIONS },
+      allowedPaths: [],
     });
     setEditingId(null);
     setShowPasscode(false);
@@ -260,15 +287,19 @@ export function UserAccountsModule() {
   };
 
   const handleStartEdit = (record: UserAccountRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit user accounts.");
+      return;
+    }
     setEditingId(record.id);
     setForm({
       username: record.username,
       fullName: record.fullName,
       role: record.role,
       mobileNo: record.mobileNo,
-      passcode: record.passcode,
+      passcode: "",
       status: record.status,
-      permissions: { ...record.permissions },
+      allowedPaths: [...record.allowedPaths],
     });
     toast.info(`Editing user "${record.username}".`);
     window.setTimeout(() => firstInputRef.current?.focus(), 0);
@@ -301,72 +332,134 @@ export function UserAccountsModule() {
     event.preventDefault();
     if (isSubmittingRef.current) return;
 
-    const cleanUsername = form.username.trim();
+    if (editingId && !isSuperAdmin) {
+      toast.error("Only Super Admin can update existing user accounts.");
+      return;
+    }
+
+    const cleanEmail = form.username.trim().toLowerCase();
     const cleanFullName = form.fullName.trim();
-    if (!cleanUsername) {
-      toast.error("Username is required.");
+    const cleanRole = form.role.trim() || "Operator";
+
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      toast.error("Username must be a valid email address.");
       firstInputRef.current?.focus();
+      return;
+    }
+
+    if (!editingId) {
+      if (form.passcode.length < 6) {
+        toast.error(
+          "Passcode (Password) must be at least 6 characters for Firebase Authentication."
+        );
+        return;
+      }
+    } else if (form.passcode && form.passcode.length < 6) {
+      toast.error("Passcode (Password) must be at least 6 characters.");
+      return;
+    }
+
+    if (form.allowedPaths.length === 0) {
+      toast.error("Please select at least one accessible submenu.");
       return;
     }
 
     const duplicate = items.find(
-      (u) =>
-        u.id !== editingId &&
-        u.username.toLowerCase() === cleanUsername.toLowerCase()
+      (u) => u.id !== editingId && u.username.toLowerCase() === cleanEmail
     );
     if (duplicate) {
-      toast.error(`Username "${cleanUsername}" already exists.`);
+      toast.error(`Account "${cleanEmail}" already exists.`);
       firstInputRef.current?.focus();
       return;
     }
 
-    const payload: UserAccountForm = {
-      username: cleanUsername,
-      fullName: cleanFullName || cleanUsername,
-      role: form.role.trim() || "Operator",
-      mobileNo: form.mobileNo.trim(),
-      passcode: form.passcode.trim(),
-      status: form.status === "Inactive" ? "Inactive" : "Active",
-      permissions: { ...form.permissions },
-    };
-
     isSubmittingRef.current = true;
     setIsSaving(true);
     try {
+      const uniquePaths = Array.from(new Set(form.allowedPaths));
+      const permissions = deriveCategoryMap(uniquePaths);
+
       if (editingId) {
+        const updatePayload: Record<string, unknown> = {
+          username: cleanEmail,
+          email: cleanEmail,
+          name: cleanEmail,
+          fullName: cleanFullName || cleanEmail,
+          role: cleanRole,
+          mobileNo: form.mobileNo.trim(),
+          status: form.status === "Inactive" ? "Inactive" : "Active",
+          allowedPaths: uniquePaths,
+          permissions,
+          updatedAt: Timestamp.now(),
+        };
+
+        if (form.passcode) {
+          updatePayload.passcodeHash = await sha256Hex(form.passcode);
+        }
+
         await serverUpdateDoc(
           doc(db, "userAccounts", editingId),
-          {
-            ...payload,
-            name: payload.username,
-            updatedAt: Timestamp.now(),
-          },
+          updatePayload,
           "userAccounts:update"
         );
 
         setItems((prev) =>
           prev.map((row) =>
-            row.id === editingId ? { ...row, ...payload } : row
+            row.id === editingId
+              ? {
+                  ...row,
+                  username: cleanEmail,
+                  fullName: cleanFullName || cleanEmail,
+                  role: cleanRole,
+                  mobileNo: form.mobileNo.trim(),
+                  status: form.status === "Inactive" ? "Inactive" : "Active",
+                  allowedPaths: uniquePaths,
+                }
+              : row
           )
         );
         resetForm();
         toast.success("User account updated successfully.");
         pendingFocusFirstRef.current = true;
       } else {
+        // Create email/password credentials in Firebase Authentication via isolated secondary app
+        const createdAuth = await createSecondaryAuthUser(
+          cleanEmail,
+          form.passcode
+        );
+        const passcodeHash = await sha256Hex(form.passcode);
         const now = Timestamp.now();
+
+        const firestorePayload = {
+          authUid: createdAuth.uid,
+          username: cleanEmail,
+          email: cleanEmail,
+          name: cleanEmail,
+          fullName: cleanFullName || cleanEmail,
+          role: cleanRole,
+          mobileNo: form.mobileNo.trim(),
+          passcodeHash,
+          status: form.status === "Inactive" ? "Inactive" : "Active",
+          allowedPaths: uniquePaths,
+          permissions,
+          createdAt: now,
+        };
+
         const docRef = await serverAddDoc(
           collection(db, "userAccounts"),
-          {
-            ...payload,
-            name: payload.username,
-            createdAt: now,
-          },
+          firestorePayload,
           "userAccounts:create"
         );
 
         const newRecord: UserAccountRecord = {
           id: docRef.id,
-          ...payload,
+          authUid: createdAuth.uid,
+          username: cleanEmail,
+          fullName: cleanFullName || cleanEmail,
+          role: cleanRole,
+          mobileNo: form.mobileNo.trim(),
+          status: form.status === "Inactive" ? "Inactive" : "Active",
+          allowedPaths: uniquePaths,
           createdAtMs: now.toMillis(),
         };
 
@@ -379,13 +472,22 @@ export function UserAccountsModule() {
         }
 
         resetForm();
-        toast.success("User account created successfully.");
+        toast.success(
+          `Firebase Auth & User Account created for ${cleanEmail}.`
+        );
         pendingFocusFirstRef.current = true;
       }
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Unable to save user account."
-      );
+      const rawMsg =
+        err instanceof Error ? err.message : "Unable to save user account.";
+      const friendly = rawMsg.includes("auth/email-already-in-use")
+        ? "This email is already registered in Firebase Authentication."
+        : rawMsg.includes("auth/invalid-email")
+          ? "Invalid email address format."
+          : rawMsg.includes("auth/weak-password")
+            ? "Password must be at least 6 characters."
+            : rawMsg;
+      toast.error(friendly);
     } finally {
       isSubmittingRef.current = false;
       setIsSaving(false);
@@ -411,7 +513,10 @@ export function UserAccountsModule() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
     try {
       await serverDeleteDoc(
@@ -520,17 +625,19 @@ export function UserAccountsModule() {
           >
             Add
           </button>
-          <button
-            type="button"
-            disabled={isSaving || !editingId}
-            onClick={() => {
-              const target = items.find((r) => r.id === editingId);
-              if (target) setDeleteTarget(target);
-            }}
-            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            Delete
-          </button>
+          {isSuperAdmin ? (
+            <button
+              type="button"
+              disabled={isSaving || !editingId}
+              onClick={() => {
+                const target = items.find((r) => r.id === editingId);
+                if (target) setDeleteTarget(target);
+              }}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Delete
+            </button>
+          ) : null}
           <Link
             href="/"
             className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
@@ -546,39 +653,39 @@ export function UserAccountsModule() {
         <form
           onSubmit={handleSave}
           onKeyDown={handleFormKeyDown}
-          className="flex w-full shrink-0 flex-col justify-between border border-[#71717a] bg-white shadow-xs lg:w-[390px]"
+          className="flex w-full shrink-0 flex-col justify-between border border-[#71717a] bg-white shadow-xs lg:w-[445px]"
         >
-          <div className="space-y-2.5 overflow-y-auto p-3.5">
-            <div className="border-b border-[#e4e4e7] pb-2">
+          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+            <div className="border-b border-[#e4e4e7] pb-1.5">
               <h1 className="text-[12.5px] font-medium text-[#18181b]">
                 {editingId ? "Modify Operator Account" : "New Operator Account"}
               </h1>
-              <p className="text-[11px] text-[#52525b]">
-                Synced automatically to bill registers and operator filters
+              <p className="text-[10.5px] text-[#52525b]">
+                Creates Firebase Authentication login &amp; granular URL permissions
               </p>
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2">
               <label
                 htmlFor="ua-username"
                 className="text-[11.5px] font-normal text-[#18181b]"
               >
-                Username *
+                Username (Email) *
               </label>
               <input
                 ref={firstInputRef}
                 id="ua-username"
-                type="text"
-                maxLength={60}
+                type="email"
+                maxLength={100}
                 value={form.username}
                 onChange={(e) => updateField("username", e.target.value)}
-                disabled={isSaving}
-                placeholder="e.g. admin"
-                className="h-7 w-full border border-[#71717a] bg-[#e0fbfc] px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
+                disabled={isSaving || Boolean(editingId)}
+                placeholder="operator@sshalmark.com"
+                className="h-7 w-full border border-[#71717a] bg-[#e0fbfc] px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] disabled:bg-[#f4f4f5]"
               />
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2">
               <label
                 htmlFor="ua-fullName"
                 className="text-[11.5px] font-normal text-[#18181b]"
@@ -596,26 +703,26 @@ export function UserAccountsModule() {
               />
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2">
               <label
                 htmlFor="ua-role"
                 className="text-[11.5px] font-normal text-[#18181b]"
               >
                 Role
               </label>
-              <SearchableSelect
+              <input
                 id="ua-role"
-                ariaLabel="Role"
+                type="text"
+                maxLength={50}
                 value={form.role}
-                onChange={(val) => updateField("role", val)}
-                options={ROLE_OPTIONS}
+                onChange={(e) => updateField("role", e.target.value)}
                 disabled={isSaving}
-                advanceOnEnterSelect
-                compact
+                placeholder="e.g. Operator, Accountant, Billing"
+                className="h-7 w-full border border-[#71717a] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
               />
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2">
               <label
                 htmlFor="ua-mobileNo"
                 className="text-[11.5px] font-normal text-[#18181b]"
@@ -633,21 +740,26 @@ export function UserAccountsModule() {
               />
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2">
               <label
                 htmlFor="ua-passcode"
                 className="text-[11.5px] font-normal text-[#18181b]"
               >
-                PIN / Passcode
+                Passcode (Password) {editingId ? "" : "*"}
               </label>
               <div className="flex items-center gap-1.5">
                 <input
                   id="ua-passcode"
                   type={showPasscode ? "text" : "password"}
-                  maxLength={32}
+                  maxLength={40}
                   value={form.passcode}
                   onChange={(e) => updateField("passcode", e.target.value)}
                   disabled={isSaving}
+                  placeholder={
+                    editingId
+                      ? "Leave blank to keep existing"
+                      : "Min 6 chars for Firebase Auth"
+                  }
                   className="h-7 min-w-0 flex-1 border border-[#71717a] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
                 />
                 <button
@@ -660,7 +772,7 @@ export function UserAccountsModule() {
               </div>
             </div>
 
-            <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+            <div className="grid grid-cols-[120px_1fr] items-center gap-2">
               <label
                 htmlFor="ua-status"
                 className="text-[11.5px] font-normal text-[#18181b]"
@@ -679,27 +791,84 @@ export function UserAccountsModule() {
               />
             </div>
 
-            {/* Module Access Permissions */}
-            <div className="border border-[#d4d4d8] bg-[#fafafa] p-2.5">
-              <div className="mb-1.5 text-[11px] font-medium text-[#18181b]">
-                Module Access Permissions
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                {PERMISSION_MODULES.map((mod) => (
-                  <label
-                    key={mod.key}
-                    className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#27272a]"
+            {/* Menu & Submenu Granular Access Tree */}
+            <div className="border border-[#a1a1aa] bg-[#fafafa] p-2">
+              <div className="mb-1.5 flex items-center justify-between border-b border-[#e4e4e7] pb-1">
+                <span className="text-[11px] font-medium text-[#18181b]">
+                  Menu &amp; Submenu Access ({form.allowedPaths.length}/
+                  {ALL_MENU_PATHS.length})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => updateField("allowedPaths", [...ALL_MENU_PATHS])}
+                    className="cursor-pointer border border-[#d4d4d8] bg-white px-1.5 py-0.5 text-[10px] text-[#18181b] hover:bg-[#fefce8]"
                   >
-                    <input
-                      type="checkbox"
-                      checked={form.permissions[mod.key]}
-                      onChange={() => togglePermission(mod.key)}
-                      disabled={isSaving}
-                      className="h-3.5 w-3.5 rounded border-[#71717a] text-[#0284c7]"
-                    />
-                    <span>{mod.label}</span>
-                  </label>
-                ))}
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateField("allowedPaths", [])}
+                    className="cursor-pointer border border-[#d4d4d8] bg-white px-1.5 py-0.5 text-[10px] text-[#18181b] hover:bg-[#fefce8]"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-[210px] space-y-2 overflow-y-auto pr-1">
+                {NAVIGATION_MENU.map((cat) => {
+                  const catPaths = cat.items.map((i) => i.href);
+                  const selectedInCat = catPaths.filter((p) =>
+                    form.allowedPaths.includes(p)
+                  ).length;
+                  const allSelectedInCat =
+                    catPaths.length > 0 && selectedInCat === catPaths.length;
+
+                  return (
+                    <div
+                      key={cat.id}
+                      className="border border-[#e4e4e7] bg-white p-1.5"
+                    >
+                      <label className="flex cursor-pointer items-center justify-between border-b border-[#f0f1f3] pb-1 text-[11px] font-medium text-[#0c4a6e]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={allSelectedInCat}
+                            onChange={() => toggleCategoryGroup(catPaths)}
+                            disabled={isSaving}
+                            className="h-3.5 w-3.5 rounded border-[#71717a] text-[#0284c7]"
+                          />
+                          <span>{cat.label}</span>
+                        </span>
+                        <span className="text-[10px] font-normal text-[#6b7280]">
+                          {selectedInCat}/{catPaths.length}
+                        </span>
+                      </label>
+
+                      <div className="mt-1.5 grid grid-cols-2 gap-1 pl-4">
+                        {cat.items.map((item) => {
+                          const checked = form.allowedPaths.includes(item.href);
+                          return (
+                            <label
+                              key={item.href}
+                              className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-[#27272a]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleSubmenuPath(item.href)}
+                                disabled={isSaving}
+                                className="h-3 w-3 shrink-0 rounded border-[#71717a] text-[#0284c7]"
+                              />
+                              <span className="truncate">{item.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -709,7 +878,7 @@ export function UserAccountsModule() {
             <button
               type="submit"
               disabled={isSaving}
-              className="inline-flex h-8 min-w-[92px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isSaving ? "Saving..." : editingId ? "Update" : "Save"}
             </button>
@@ -717,7 +886,7 @@ export function UserAccountsModule() {
               type="button"
               onClick={handleCancelEdit}
               disabled={isSaving}
-              className="inline-flex h-8 min-w-[92px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+              className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
             >
               Cancel
             </button>
@@ -731,7 +900,7 @@ export function UserAccountsModule() {
               type="text"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="Search username, full name, role, or mobile..."
+              placeholder="Search email, full name, role, or mobile..."
               className="h-7 w-full max-w-[300px] border border-[#a1a1aa] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
             />
             <span className="text-[11px] text-[#52525b]">
@@ -747,7 +916,7 @@ export function UserAccountsModule() {
                     SNo
                   </th>
                   <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                    Username
+                    Username (Email)
                   </th>
                   <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
                     Full Name
@@ -758,22 +927,24 @@ export function UserAccountsModule() {
                   <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
                     Mobile
                   </th>
-                  <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                    Modules
+                  <th className="border-r border-b border-[#64748b] px-2.5 py-1.5 text-center">
+                    Access Pages
                   </th>
                   <th className="w-20 border-r border-b border-[#64748b] px-2 py-1.5 text-center">
                     Status
                   </th>
-                  <th className="w-22 border-b border-[#64748b] px-2 py-1.5 text-center">
-                    Actions
-                  </th>
+                  {isSuperAdmin ? (
+                    <th className="w-22 border-b border-[#64748b] px-2 py-1.5 text-center">
+                      Actions
+                    </th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody className="text-[11.5px] text-[#18181b]">
                 {isLoading ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={isSuperAdmin ? 8 : 7}
                       className="py-10 text-center text-[#6b7280]"
                     >
                       Loading user accounts...
@@ -782,56 +953,50 @@ export function UserAccountsModule() {
                 ) : filteredItems.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={isSuperAdmin ? 8 : 7}
                       className="py-10 text-center text-[#6b7280]"
                     >
                       No operator accounts found. Create one on the left.
                     </td>
                   </tr>
                 ) : (
-                  filteredItems.map((row, idx) => {
-                    const enabledModules = PERMISSION_MODULES.filter(
-                      (m) => row.permissions[m.key]
-                    )
-                      .map((m) => m.label)
-                      .join(", ");
-
-                    return (
-                      <tr
-                        key={row.id}
-                        className={`border-b border-[#e4e4e7] hover:bg-[#fefce8] ${
-                          editingId === row.id ? "bg-[#e0f2fe]" : ""
-                        }`}
-                      >
-                        <td className="border-r border-[#e4e4e7] px-2 py-1 text-center text-[#52525b]">
-                          {startSerial + idx + 1}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 font-medium">
-                          {row.username}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
-                          {row.fullName || "—"}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 text-[#52525b]">
-                          {row.role}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 tabular-nums">
-                          {row.mobileNo || "—"}
-                        </td>
-                        <td className="max-w-[180px] truncate border-r border-[#e4e4e7] px-2.5 py-1 text-[11px] text-[#52525b]">
-                          {enabledModules || "None"}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2 py-1 text-center">
-                          <span
-                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              row.status === "Active"
-                                ? "bg-[#dcfce7] text-[#15803d]"
-                                : "bg-[#fee2e2] text-[#b91c1c]"
-                            }`}
-                          >
-                            {row.status}
-                          </span>
-                        </td>
+                  filteredItems.map((row, idx) => (
+                    <tr
+                      key={row.id}
+                      className={`border-b border-[#e4e4e7] hover:bg-[#fefce8] ${
+                        editingId === row.id ? "bg-[#e0f2fe]" : ""
+                      }`}
+                    >
+                      <td className="border-r border-[#e4e4e7] px-2 py-1 text-center text-[#52525b]">
+                        {startSerial + idx + 1}
+                      </td>
+                      <td className="border-r border-[#e4e4e7] px-2.5 py-1 font-medium">
+                        {row.username}
+                      </td>
+                      <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                        {row.fullName || "—"}
+                      </td>
+                      <td className="border-r border-[#e4e4e7] px-2.5 py-1 text-[#52525b]">
+                        {row.role}
+                      </td>
+                      <td className="border-r border-[#e4e4e7] px-2.5 py-1 tabular-nums">
+                        {row.mobileNo || "—"}
+                      </td>
+                      <td className="border-r border-[#e4e4e7] px-2.5 py-1 text-center text-[11px] text-[#52525b]">
+                        {row.allowedPaths.length} pages
+                      </td>
+                      <td className="border-r border-[#e4e4e7] px-2 py-1 text-center">
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            row.status === "Active"
+                              ? "bg-[#dcfce7] text-[#15803d]"
+                              : "bg-[#fee2e2] text-[#b91c1c]"
+                          }`}
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                      {isSuperAdmin ? (
                         <td className="px-2 py-1">
                           <div className="flex items-center justify-center gap-1.5">
                             <EditActionButton
@@ -844,9 +1009,9 @@ export function UserAccountsModule() {
                             />
                           </div>
                         </td>
-                      </tr>
-                    );
-                  })
+                      ) : null}
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
@@ -878,16 +1043,18 @@ export function UserAccountsModule() {
         </div>
       </div>
 
-      <ConfirmDeleteModal
-        open={Boolean(deleteTarget)}
-        title="Delete User Account"
-        description={`Are you sure you want to delete operator "${deleteTarget?.username ?? ""}"?`}
-        isDeleting={isDeleting}
-        onCancel={() => {
-          if (!isDeleting) setDeleteTarget(null);
-        }}
-        onConfirm={() => void handleConfirmDelete()}
-      />
+      {isSuperAdmin ? (
+        <ConfirmDeleteModal
+          open={Boolean(deleteTarget)}
+          title="Delete User Account"
+          description={`Are you sure you want to delete operator "${deleteTarget?.username ?? ""}"?`}
+          isDeleting={isDeleting}
+          onCancel={() => {
+            if (!isDeleting) setDeleteTarget(null);
+          }}
+          onConfirm={() => void handleConfirmDelete()}
+        />
+      ) : null}
     </div>
   );
 }

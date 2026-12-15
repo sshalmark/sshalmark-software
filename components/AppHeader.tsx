@@ -21,10 +21,12 @@ import {
   SubMenuIcon,
 } from "@/components/Icons";
 import { usePrinter } from "@/components/PrinterProvider";
+import { useAuth } from "@/components/AuthProvider";
 
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const { session, isSuperAdmin, canAccessPath, logout } = useAuth();
   const { connectedPrinter, rememberedPrinter, isReconnecting, openPrinterModal } =
     usePrinter();
 
@@ -133,23 +135,50 @@ export function AppHeader() {
     }
   }, [searchOpen]);
 
+  const visibleMenuCategories = useMemo(
+    () =>
+      NAVIGATION_MENU.map((cat) => ({
+        ...cat,
+        items: cat.items.filter((item) => canAccessPath(item.href)),
+      })).filter((cat) => cat.items.length > 0),
+    [canAccessPath]
+  );
+
+  const visibleSubmenuItems = useMemo(
+    () => ALL_SUBMENU_ITEMS.filter((item) => canAccessPath(item.href)),
+    [canAccessPath]
+  );
+
   const activeCategoryId = useMemo(() => {
-    const found = NAVIGATION_MENU.find((category) =>
+    const found = visibleMenuCategories.find((category) =>
       category.items.some((item) => item.href === pathname)
     );
     return found?.id ?? null;
-  }, [pathname]);
+  }, [pathname, visibleMenuCategories]);
 
   const filteredItems = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
-    if (!q) return ALL_SUBMENU_ITEMS;
-    return ALL_SUBMENU_ITEMS.filter(
+    if (!q) return visibleSubmenuItems;
+    return visibleSubmenuItems.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.categoryLabel.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q)
     );
-  }, [debouncedQuery]);
+  }, [debouncedQuery, visibleSubmenuItems]);
+
+  if (pathname === "/login" || !session) {
+    return null;
+  }
+
+  const roleBadgeLabel = isSuperAdmin
+    ? "Super Admin"
+    : session.roleType === "admin"
+      ? "Admin"
+      : "User";
+
+  const avatarInitials =
+    session.email.slice(0, 2).toUpperCase() || "SS";
 
   return (
     <>
@@ -173,7 +202,7 @@ export function AppHeader() {
               aria-label="Main header navigation"
               className="hidden items-center gap-1 md:flex"
             >
-              {NAVIGATION_MENU.map((category) => {
+              {visibleMenuCategories.map((category) => {
                 const isOpen = openMenuId === category.id;
                 const isActive = activeCategoryId === category.id;
 
@@ -352,14 +381,46 @@ export function AppHeader() {
               <SearchIcon className="h-3.5 w-3.5" />
             </button>
 
-            <Link
-              href="/utilities/user-accounts"
-              title="User Accounts"
-              onClick={closeAllMenus}
-              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e4e4e7] bg-[#f4f4f5] text-[11px] font-medium text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:text-[#171717]"
+            {canAccessPath("/utilities/user-accounts") ? (
+              <Link
+                href="/utilities/user-accounts"
+                title={`${session.email} (${roleBadgeLabel})`}
+                onClick={closeAllMenus}
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e4e4e7] bg-[#f4f4f5] text-[11px] font-medium text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:text-[#171717]"
+              >
+                {avatarInitials}
+              </Link>
+            ) : (
+              <span
+                title={`${session.email} (${roleBadgeLabel})`}
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e4e4e7] bg-[#f4f4f5] text-[11px] font-medium text-[#3f3f46]"
+              >
+                {avatarInitials}
+              </span>
+            )}
+
+            <span
+              className={`hidden rounded border px-2 py-0.5 text-[10.5px] font-medium lg:inline-flex ${
+                isSuperAdmin
+                  ? "border-[#bbf7d0] bg-[#ecfdf5] text-[#047857]"
+                  : session.roleType === "admin"
+                    ? "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                    : "border-[#e4e4e7] bg-[#f4f4f5] text-[#52525b]"
+              }`}
             >
-              SS
-            </Link>
+              {roleBadgeLabel}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                closeAllMenus();
+                void logout();
+              }}
+              className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[#fecaca] bg-[#fef2f2] px-2.5 text-[11.5px] font-medium text-[#b91c1c] transition-colors hover:bg-[#fee2e2]"
+            >
+              Logout
+            </button>
 
             <button
               type="button"
@@ -380,7 +441,7 @@ export function AppHeader() {
         {mobileOpen && (
           <div className="max-h-[calc(100vh-48px)] overflow-y-auto border-b border-[#e6e8eb] bg-white px-4 py-3 shadow-md md:hidden">
             <div className="space-y-4">
-              {NAVIGATION_MENU.map((category) => (
+              {visibleMenuCategories.map((category) => (
                 <div key={category.id}>
                   <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.04em] text-[#8b8d94]">
                     <CategoryIcon id={category.id} className="h-3.5 w-3.5" />

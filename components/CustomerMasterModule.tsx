@@ -30,6 +30,7 @@ import {
   serverUpdateDoc,
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
+import { useAuth } from "@/components/AuthProvider";
 import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
@@ -228,6 +229,7 @@ async function fetchDropdownOptions(): Promise<{
 
 export function CustomerMasterModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   const [form, setForm] = useState<CustomerFormState>(INITIAL_FORM_STATE);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -331,6 +333,10 @@ export function CustomerMasterModule() {
   };
 
   const handleStartEdit = (record: CustomerRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit customers.");
+      return;
+    }
     setEditingId(record.id);
     setForm({
       category: record.category || "Customer",
@@ -386,6 +392,10 @@ export function CustomerMasterModule() {
     event.preventDefault();
     if (isSubmittingRef.current) return;
 
+    if (editingId && !isSuperAdmin) {
+      toast.error("Only Super Admin can edit customers.");
+      return;
+    }
     const trimmedName = form.name.trim();
     if (!trimmedName) {
       toast.error("Name is required.");
@@ -495,7 +505,10 @@ export function CustomerMasterModule() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
     setFetchError(null);
 
@@ -654,31 +667,35 @@ export function CustomerMasterModule() {
           >
             Add
           </button>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => setLookupOpen(true)}
-            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-          >
-            Modify
-          </button>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => {
-              if (editingId) {
-                const current = items.find((r) => r.id === editingId);
-                if (current) {
-                  setDeleteTarget(current);
-                  return;
-                }
-              }
-              setLookupOpen(true);
-            }}
-            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-          >
-            Delete
-          </button>
+          {isSuperAdmin ? (
+            <>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => setLookupOpen(true)}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+              >
+                Modify
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  if (editingId) {
+                    const current = items.find((r) => r.id === editingId);
+                    if (current) {
+                      setDeleteTarget(current);
+                      return;
+                    }
+                  }
+                  setLookupOpen(true);
+                }}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+              >
+                Delete
+              </button>
+            </>
+          ) : null}
           <Link
             href="/"
             className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"

@@ -20,6 +20,7 @@ import {
   serverGetCount,
   serverGetDocs,
 } from "@/lib/firestoreServer";
+import { useAuth } from "@/components/AuthProvider";
 import { DeleteActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { useToast } from "@/components/ToastProvider";
@@ -163,6 +164,7 @@ function triggerFileDownload(filename: string, content: string, mime: string) {
 
 export function BackupModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     BACKUP_COLLECTIONS.map((c) => c.id)
@@ -426,7 +428,10 @@ export function BackupModule() {
   };
 
   const handleConfirmDeleteLog = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
     try {
       await serverDeleteDoc(
@@ -685,16 +690,18 @@ export function BackupModule() {
                   <th className="w-24 border-r border-b border-[#64748b] px-2 py-1.5 text-center">
                     Status
                   </th>
-                  <th className="w-16 border-b border-[#64748b] px-2 py-1.5 text-center">
-                    Del
-                  </th>
+                  {isSuperAdmin ? (
+                    <th className="w-16 border-b border-[#64748b] px-2 py-1.5 text-center">
+                      Del
+                    </th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody className="text-[11.5px] text-[#18181b]">
                 {isLoadingCounts && logs.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={isSuperAdmin ? 8 : 7}
                       className="py-10 text-center text-[#6b7280]"
                     >
                       Loading backup history...
@@ -703,7 +710,7 @@ export function BackupModule() {
                 ) : logs.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={isSuperAdmin ? 8 : 7}
                       className="py-10 text-center text-[#6b7280]"
                     >
                       No backup snapshots recorded yet. Click &quot;Download
@@ -742,12 +749,14 @@ export function BackupModule() {
                           {row.status}
                         </span>
                       </td>
-                      <td className="px-2 py-1 text-center">
-                        <DeleteActionButton
-                          label={`Delete ${row.snapshotId}`}
-                          onClick={() => setDeleteTarget(row)}
-                        />
-                      </td>
+                      {isSuperAdmin ? (
+                        <td className="px-2 py-1 text-center">
+                          <DeleteActionButton
+                            label={`Delete ${row.snapshotId}`}
+                            onClick={() => setDeleteTarget(row)}
+                          />
+                        </td>
+                      ) : null}
                     </tr>
                   ))
                 )}

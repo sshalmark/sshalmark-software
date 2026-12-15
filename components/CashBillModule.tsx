@@ -37,6 +37,7 @@ import {
   buildCashBillEscPosPayload,
   openBrowserCashBillThermalPrint,
 } from "@/lib/thermalPrinter";
+import { useAuth } from "@/components/AuthProvider";
 import { PrintIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
@@ -180,6 +181,7 @@ function mapDocToCashBill(
 
 export function CashBillModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
   const {
     connectedPrinter,
     rememberedPrinter,
@@ -552,6 +554,10 @@ export function CashBillModule() {
   };
 
   const handleStartEdit = (row: CashBillRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit Cash Bills.");
+      return;
+    }
     setEditingBillId(row.id);
     setBillMonthKey(row.billMonthKey || getMonthYearKey(row.billDate));
     setBillNo(row.billNo);
@@ -590,6 +596,10 @@ export function CashBillModule() {
 
   const handleSaveBill = async (shouldPrint: boolean) => {
     if (isSubmittingRef.current) return;
+    if (editingBillId && !isSuperAdmin) {
+      toast.error("Only Super Admin can update Cash Bills.");
+      return;
+    }
     if (!billNo.trim()) {
       toast.error("Bill No. is required.");
       firstFieldRef.current?.focus();
@@ -750,7 +760,10 @@ export function CashBillModule() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
     setIsDeleting(true);
 
     try {
@@ -923,40 +936,44 @@ export function CashBillModule() {
             >
               Entry
             </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => {
-                const target =
-                  todayBills.find((b) => b.id === selectedRowId) ??
-                  displayedBills[0];
-                if (!target) {
-                  toast.info("No cash bill selected to modify.");
-                  return;
-                }
-                handleStartEdit(target);
-              }}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Modify
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => {
-                const target = todayBills.find(
-                  (b) => b.id === (editingBillId ?? selectedRowId)
-                );
-                if (!target) {
-                  toast.info("Select a bill row on the right to delete.");
-                  return;
-                }
-                setDeleteTarget(target);
-              }}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-            >
-              Delete
-            </button>
+            {isSuperAdmin ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    const target =
+                      todayBills.find((b) => b.id === selectedRowId) ??
+                      displayedBills[0];
+                    if (!target) {
+                      toast.info("No cash bill selected to modify.");
+                      return;
+                    }
+                    handleStartEdit(target);
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Modify
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    const target = todayBills.find(
+                      (b) => b.id === (editingBillId ?? selectedRowId)
+                    );
+                    if (!target) {
+                      toast.info("Select a bill row on the right to delete.");
+                      return;
+                    }
+                    setDeleteTarget(target);
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                >
+                  Delete
+                </button>
+              </>
+            ) : null}
             <Link
               href="/"
               className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"

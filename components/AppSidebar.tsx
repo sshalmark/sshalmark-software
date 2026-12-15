@@ -13,6 +13,8 @@ import {
   SubMenuIcon,
 } from "@/components/Icons";
 
+import { useAuth } from "@/components/AuthProvider";
+
 const DEFAULT_OPEN_SECTIONS: Record<MenuCategoryId, boolean> = {
   masters: true,
   transactions: true,
@@ -23,6 +25,7 @@ const DEFAULT_OPEN_SECTIONS: Record<MenuCategoryId, boolean> = {
 
 export function AppSidebar() {
   const pathname = usePathname();
+  const { session, canAccessPath } = useAuth();
 
   const [isCollapsed, setIsCollapsed] = useState(true);
   const [openSections, setOpenSections] = useState<
@@ -47,12 +50,25 @@ export function AppSidebar() {
     };
   }, []);
 
+  const visibleMenuCategories = useMemo(
+    () =>
+      NAVIGATION_MENU.map((cat) => ({
+        ...cat,
+        items: cat.items.filter((item) => canAccessPath(item.href)),
+      })).filter((cat) => cat.items.length > 0),
+    [canAccessPath]
+  );
+
   const activeCategoryId = useMemo(() => {
-    const found = NAVIGATION_MENU.find((category) =>
+    const found = visibleMenuCategories.find((category) =>
       category.items.some((item) => item.href === pathname)
     );
     return found?.id ?? null;
-  }, [pathname]);
+  }, [pathname, visibleMenuCategories]);
+
+  if (pathname === "/login" || !session) {
+    return null;
+  }
 
   const toggleSection = (id: MenuCategoryId) => {
     setOpenSections((prev) => ({
@@ -118,7 +134,7 @@ export function AppSidebar() {
           aria-label="Collapsed main menu"
           className="flex flex-1 flex-col items-center gap-1.5 py-3"
         >
-          {NAVIGATION_MENU.map((category) => {
+          {visibleMenuCategories.map((category) => {
             const isActiveCategory = activeCategoryId === category.id;
             const isHovered = hoveredCategory === category.id;
 
@@ -225,7 +241,7 @@ export function AppSidebar() {
           aria-label="Expanded main menu"
           className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-1.5"
         >
-          {NAVIGATION_MENU.map((category) => {
+          {visibleMenuCategories.map((category) => {
             const isSectionOpen = openSections[category.id];
             const isActiveCategory = activeCategoryId === category.id;
 
