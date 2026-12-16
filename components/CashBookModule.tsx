@@ -13,8 +13,15 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { serverGetDocs } from "@/lib/firestoreServer";
-import { PrintIcon } from "@/components/Icons";
+import {
+  buildCashBookEscPosPayload,
+  formatTokenDateDisplay,
+  openBrowserCashBookThermalPrint,
+  type CashBookPrintSummary,
+} from "@/lib/thermalPrinter";
+import { CloseIcon, PrintIcon } from "@/components/Icons";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
+import { usePrinter } from "@/components/PrinterProvider";
 import { useToast } from "@/components/ToastProvider";
 
 interface CashLedgerRow {
@@ -535,14 +542,297 @@ async function fetchCashBookDataset(
   };
 }
 
+async function fetchCashBookPrintSummary(
+  selectedDate: string
+): Promise<CashBookPrintSummary> {
+  const monthStart = `${selectedDate.slice(0, 7)}-01`;
+
+  const [
+    banksSnap,
+    cbSnap,
+    rcSnap,
+    crSnap,
+    expSnap,
+    bankEntrySnap,
+    huidSnap,
+  ] = await Promise.all([
+    serverGetDocs(collection(db, "banks"), "banks:cashBookPrint"),
+    serverGetDocs(
+      query(collection(db, "cashBills"), where("billDate", "<=", selectedDate)),
+      "cashBills:cashBookPrint"
+    ),
+    serverGetDocs(
+      query(collection(db, "receipts"), where("entryDate", "<=", selectedDate)),
+      "receipts:cashBookPrint"
+    ),
+    serverGetDocs(
+      query(
+        collection(db, "cashReceipts"),
+        where("entryDate", "<=", selectedDate)
+      ),
+      "cashReceipts:cashBookPrint"
+    ),
+    serverGetDocs(collection(db, "expenses"), "expenses:cashBookPrint"),
+    serverGetDocs(collection(db, "bankEntries"), "bankEntries:cashBookPrint"),
+    serverGetDocs(
+      query(
+        collection(db, "huidTokens"),
+        where("tokenDate", ">=", monthStart),
+        where("tokenDate", "<=", selectedDate)
+      ),
+      "huidTokens:cashBookPrint"
+    ),
+  ]);
+
+  let opCash = 0;
+  let cashToday = 0;
+  let huidCash = 0;
+  for (const docSnap of huidSnap.docs) {
+    const tDate = String(docSnap.data().tokenDate ?? "").trim();
+    if (tDate === selectedDate) {
+      huidCash += 1;
+    } else if (tDate >= monthStart && tDate < selectedDate) {
+      opCash += 1;
+    }
+  }
+  const cashWithdraw = 0;
+  const cashDeposit = 0;
+  let expensesMonth = 0;
+
+  let opUpi = 0;
+  let upiJama = 0;
+  let upiKarchu = 0;
+
+  let bankOp = 0;
+  let bankJama = 0;
+  let bankKarchu = 0;
+
+  // Bank accounts opening balance
+  for (const docSnap of banksSnap.docs) {
+    bankOp += Number(docSnap.data().openingBalance ?? 0);
+  }
+
+  // Cash Bills
+  for (const docSnap of cbSnap.docs) {
+    const d = docSnap.data();
+    const date = String(d.billDate ?? "").trim();
+    const paymentType = String(d.paymentType ?? "Cash").trim();
+    const cashAmt = roundTwo(Number(d.cashAmount ?? 0));
+    const upiAmt = roundTwo(Number(d.upiAmount ?? 0));
+    const finalAmt = roundTwo(Number(d.finalAmount ?? 0));
+    const effectiveCash =
+      cashAmt > 0 ? cashAmt : paymentType === "Cash" ? finalAmt : 0;
+
+    if (date === selectedDate) {
+      cashToday += effectiveCash;
+      upiJama += upiAmt;
+    } else if (date >= monthStart && date < selectedDate) {
+      opCash += effectiveCash;
+      opUpi += upiAmt;
+    }
+  }
+
+  // Receipts (strictly < selectedDate for OP balances; selectedDate adds to Cash / UPI Jama)
+  for (const docSnap of rcSnap.docs) {
+    const d = docSnap.data();
+    const date = String(d.entryDate ?? "").trim();
+    const paidCash = roundTwo(Number(d.paidCash ?? 0));
+    const paymentMode = String(d.paymentMode ?? "Cash").trim();
+
+    if (paidCash > 0 && date >= monthStart) {
+      if (date < selectedDate) {
+        if (paymentMode === "RTGS") {
+          opUpi += paidCash;
+        } else {
+          opCash += paidCash;
+        }
+      } else if (date === selectedDate) {
+        if (paymentMode === "RTGS") {
+          upiJama += paidCash;
+        } else {
+          cashToday += paidCash;
+        }
+      }
+    }
+  }
+
+  // Cash Receipts (strictly < selectedDate for OP balances; selectedDate adds to Cash / UPI Jama)
+  for (const docSnap of crSnap.docs) {
+    const d = docSnap.data();
+    const date = String(d.entryDate ?? d.receiptDate ?? "").trim();
+    const paidCash = roundTwo(Number(d.paidCash ?? d.amount ?? 0));
+    const paymentMode = String(d.paymentMode ?? "Cash").trim().toLowerCase();
+    const isUpi = paymentMode === "upi" || paymentMode === "phonepe";
+
+    if (paidCash > 0 && date >= monthStart) {
+      if (date < selectedDate) {
+        if (isUpi) {
+          opUpi += paidCash;
+        } else {
+          opCash += paidCash;
+        }
+      } else if (date === selectedDate) {
+        if (isUpi) {
+          upiJama += paidCash;
+        } else {
+          cashToday += paidCash;
+        }
+      }
+    }
+  }
+
+  // Expenses / Journal Entries
+  for (const docSnap of expSnap.docs) {
+    const d = docSnap.data();
+    const date = String(d.expenseDate ?? d.entryDate ?? d.date ?? "").trim();
+    if (!date || date > selectedDate) continue;
+
+    const debitAmt = roundTwo(
+      Number(
+        d.debitAmount ??
+          (d.entryType === "credit" ? 0 : d.amount ?? d.paidAmount ?? 0)
+      )
+    );
+    const creditAmt = roundTwo(
+      Number(
+        d.creditAmount ??
+          (d.entryType === "credit" ? d.amount ?? d.paidAmount ?? 0 : 0)
+      )
+    );
+    const isCredit = creditAmt > 0 && debitAmt <= 0;
+    const paymentMode = String(d.paymentMode ?? d.mode ?? "Cash")
+      .trim()
+      .toLowerCase();
+
+    if (
+      paymentMode === "bank" ||
+      paymentMode === "rtgs" ||
+      paymentMode === "neft" ||
+      paymentMode === "cheque" ||
+      paymentMode === "card"
+    ) {
+      if (date === selectedDate) {
+        if (isCredit) bankJama += creditAmt;
+        else bankKarchu += debitAmt;
+      } else if (date >= monthStart && date < selectedDate) {
+        bankOp += isCredit ? creditAmt : -debitAmt;
+      }
+    } else if (paymentMode === "upi" || paymentMode === "phonepe") {
+      if (date === selectedDate) {
+        if (isCredit) upiJama += creditAmt;
+        else upiKarchu += debitAmt;
+      } else if (date >= monthStart && date < selectedDate) {
+        opUpi += isCredit ? creditAmt : -debitAmt;
+      }
+    } else {
+      if (date >= monthStart && date < selectedDate && isCredit) {
+        opCash += creditAmt;
+      } else if (date === selectedDate && isCredit) {
+        cashToday += creditAmt;
+      } else if (
+        date >= monthStart &&
+        date <= selectedDate &&
+        !isCredit &&
+        debitAmt > 0
+      ) {
+        expensesMonth += debitAmt;
+      }
+    }
+  }
+
+  // Bank Entries
+  for (const docSnap of bankEntrySnap.docs) {
+    const d = docSnap.data();
+    const date = String(d.entryDate ?? d.date ?? "").trim();
+    if (!date || date > selectedDate) continue;
+
+    const txnType = String(d.txnType ?? d.entryType ?? d.type ?? "")
+      .trim()
+      .toLowerCase();
+    const credit = roundTwo(
+      Number(
+        d.credit ??
+          (txnType.includes("deposit") || txnType.includes("credit")
+            ? d.amount ?? 0
+            : 0)
+      )
+    );
+    const debit = roundTwo(
+      Number(
+        d.debit ??
+          (txnType.includes("withdraw") ||
+          txnType.includes("debit") ||
+          txnType.includes("payment")
+            ? d.amount ?? 0
+            : 0)
+      )
+    );
+
+    if (date === selectedDate) {
+      bankJama += credit;
+      bankKarchu += debit;
+    } else if (date >= monthStart && date < selectedDate) {
+      bankOp += credit - debit;
+    }
+  }
+
+  const rOpCash = roundTwo(opCash);
+  const rCash = roundTwo(cashToday);
+  const rHuid = roundTwo(huidCash);
+  const rExpenses = roundTwo(expensesMonth);
+  const totalCash = roundTwo(
+    rOpCash + rCash + rHuid + cashWithdraw - cashDeposit - rExpenses
+  );
+
+  const rOpUpi = roundTwo(opUpi);
+  const rUpiJama = roundTwo(upiJama);
+  const rUpiKarchu = roundTwo(upiKarchu);
+  const totalUpi = roundTwo(rOpUpi + rUpiJama - rUpiKarchu);
+
+  const rBankOp = roundTwo(bankOp);
+  const rBankJama = roundTwo(bankJama);
+  const rBankKarchu = roundTwo(bankKarchu);
+  const closingBalance = roundTwo(rBankOp + rBankJama - rBankKarchu);
+
+  return {
+    date: selectedDate,
+    opCash: rOpCash,
+    cash: rCash,
+    huidCash: rHuid,
+    cashWithdraw,
+    cashDeposit,
+    expenses: rExpenses,
+    totalCash,
+    opUpi: rOpUpi,
+    upiJama: rUpiJama,
+    upiKarchu: rUpiKarchu,
+    totalUpi,
+    bankOp: rBankOp,
+    bankJama: rBankJama,
+    bankKarchu: rBankKarchu,
+    closingBalance,
+    jewelleryDebits: [],
+    jewelleryDebitTotal: 0,
+  };
+}
+
 export function CashBookModule() {
   const toast = useToast();
+  const { connectedPrinter, printEscPos } = usePrinter();
 
   // Filter & option state
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [cashPrintOnly, setCashPrintOnly] = useState(false);
   const [totalOutstanding, setTotalOutstanding] = useState(false);
+
+  // Print Date Prompt & Slip Preview Modal state
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [printDate, setPrintDate] = useState("");
+  const [printSummary, setPrintSummary] =
+    useState<CashBookPrintSummary | null>(null);
+  const [isLoadingPrintSummary, setIsLoadingPrintSummary] = useState(false);
+  const [isPrintingSlip, setIsPrintingSlip] = useState(false);
 
   // Dataset & loading state
   const [dataset, setDataset] = useState<CashBookDataset>({
@@ -631,6 +921,69 @@ export function CashBookModule() {
     setTotalOutstanding(false);
     void handleShow(today, today, false);
     toast.info("Cash Book reset to today.");
+  };
+
+  const loadPrintSummaryForDate = async (targetDate: string) => {
+    if (!targetDate) return;
+    setIsLoadingPrintSummary(true);
+    try {
+      const summary = await fetchCashBookPrintSummary(targetDate);
+      setPrintSummary(summary);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to calculate Cash Book print summary."
+      );
+    } finally {
+      setIsLoadingPrintSummary(false);
+    }
+  };
+
+  const handleOpenPrintModal = () => {
+    const initialDate = toDate || getTodayIso();
+    setPrintDate(initialDate);
+    setPrintModalOpen(true);
+    void loadPrintSummaryForDate(initialDate);
+  };
+
+  const handlePrintDateChange = (nextDate: string) => {
+    setPrintDate(nextDate);
+    void loadPrintSummaryForDate(nextDate);
+  };
+
+  const handleConfirmThermalPrint = async () => {
+    if (!printDate) {
+      toast.error("Please select a Date.");
+      return;
+    }
+
+    setIsPrintingSlip(true);
+    try {
+      const freshSummary = await fetchCashBookPrintSummary(printDate);
+      setPrintSummary(freshSummary);
+
+      if (connectedPrinter) {
+        const payload = buildCashBookEscPosPayload(freshSummary);
+        const printedDirect = await printEscPos(payload);
+        if (printedDirect) {
+          toast.success(
+            `Cash Book slip printed on ${connectedPrinter.name}.`
+          );
+          setPrintModalOpen(false);
+          return;
+        }
+      }
+
+      openBrowserCashBookThermalPrint(freshSummary);
+      setPrintModalOpen(false);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to print Cash Book slip."
+      );
+    } finally {
+      setIsPrintingSlip(false);
+    }
   };
 
   // Compute Cash & UPI Opening, Rows, Running Closings, and Summary Totals
@@ -816,7 +1169,7 @@ export function CashBookModule() {
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={handleOpenPrintModal}
             className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
           >
             <PrintIcon className="h-3 w-3" />
@@ -1374,6 +1727,232 @@ export function CashBookModule() {
           </div>
         </aside>
       </div>
+
+      {/* Print Date Selection & Thermal Receipt Preview Modal */}
+      {printModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cash Book Print Date Selection"
+          onClick={() => {
+            if (!isPrintingSlip) setPrintModalOpen(false);
+          }}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-[420px] flex-col overflow-hidden border border-[#52525b] bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Copper Modal Bar */}
+            <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+              <span className="text-[12.5px] font-medium uppercase">
+                Cash Book Print — Select Date
+              </span>
+              <button
+                type="button"
+                onClick={() => setPrintModalOpen(false)}
+                disabled={isPrintingSlip}
+                aria-label="Close print modal"
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Date Selector */}
+            <div className="flex items-center justify-between gap-3 border-b border-[#d4d4d8] bg-[#fafafa] px-4 py-2.5">
+              <label
+                htmlFor="cb-print-date"
+                className="text-[12px] font-medium text-[#18181b]"
+              >
+                Select Date :
+              </label>
+              <div className="w-[170px]">
+                <CustomDatePicker
+                  id="cb-print-date"
+                  ariaLabel="Print Date"
+                  value={printDate}
+                  onChange={handlePrintDateChange}
+                  disabled={isPrintingSlip}
+                  compact
+                />
+              </div>
+            </div>
+
+            {/* Thermal Slip Preview matching uploaded receipt */}
+            <div className="flex-1 overflow-y-auto bg-[#e5e7eb] p-3">
+              {isLoadingPrintSummary || !printSummary ? (
+                <div className="border border-[#d4d4d8] bg-white py-10 text-center text-[12px] text-[#52525b]">
+                  Calculating fresh Cash Book totals...
+                </div>
+              ) : (
+                <div className="mx-auto w-full max-w-[310px] bg-white p-2.5 text-[11.5px] text-[#111827] shadow-xs">
+                  <table className="w-full border-collapse border border-[#18181b]">
+                    <tbody>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="w-[46%] border-r border-[#52525b] px-2 py-1">
+                          Date
+                        </td>
+                        <td className="px-2 py-1 text-center font-medium">
+                          {formatTokenDateDisplay(printSummary.date)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Op. Cash
+                        </td>
+                        <td className="px-2 py-0.5 text-right font-medium tabular-nums">
+                          {printSummary.opCash.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Cash
+                        </td>
+                        <td className="px-2 py-0.5 text-right font-medium tabular-nums">
+                          {printSummary.cash.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Huid Cash
+                        </td>
+                        <td className="px-2 py-0.5 text-right font-medium tabular-nums">
+                          {printSummary.huidCash.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Cash Withdr
+                        </td>
+                        <td className="px-2 py-0.5 text-right tabular-nums">
+                          {printSummary.cashWithdraw.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Cash Deposit
+                        </td>
+                        <td className="px-2 py-0.5 text-right tabular-nums">
+                          {printSummary.cashDeposit.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Expences
+                        </td>
+                        <td className="px-2 py-0.5 text-right font-medium tabular-nums">
+                          {printSummary.expenses.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b-4 border-double border-[#18181b]">
+                        <td className="border-r border-[#52525b] px-2 py-1 font-medium">
+                          Total Cash
+                        </td>
+                        <td className="px-2 py-1 text-right font-medium tabular-nums">
+                          {printSummary.totalCash.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5 font-medium">
+                          Op. UPI
+                        </td>
+                        <td className="px-2 py-0.5 text-right font-medium tabular-nums">
+                          {printSummary.opUpi.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          UPI Jama
+                        </td>
+                        <td className="px-2 py-0.5 text-right tabular-nums">
+                          {printSummary.upiJama.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          UPI Karchu
+                        </td>
+                        <td className="px-2 py-0.5 text-right tabular-nums">
+                          {printSummary.upiKarchu.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b-4 border-double border-[#18181b]">
+                        <td className="border-r border-[#52525b] px-2 py-1 font-medium">
+                          Total UPI
+                        </td>
+                        <td className="px-2 py-1 text-right font-medium tabular-nums">
+                          {printSummary.totalUpi.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5 font-medium">
+                          Bank OP
+                        </td>
+                        <td className="px-2 py-0.5 text-right font-medium tabular-nums">
+                          {printSummary.bankOp.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Bank Jama
+                        </td>
+                        <td className="px-2 py-0.5 text-right tabular-nums">
+                          {printSummary.bankJama.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[#52525b]">
+                        <td className="border-r border-[#52525b] px-2 py-0.5">
+                          Bank Karchu
+                        </td>
+                        <td className="px-2 py-0.5 text-right tabular-nums">
+                          {printSummary.bankKarchu.toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="border-b-4 border-double border-[#18181b]">
+                        <td className="border-r border-[#52525b] px-2 py-1 font-medium">
+                          Closing Bal
+                        </td>
+                        <td className="px-2 py-1 text-right font-medium tabular-nums">
+                          {printSummary.closingBalance.toFixed(2)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#71717a] bg-[#8fd3f4] px-3.5 py-2">
+              <span className="text-[11px] text-[#0f172a]">
+                {connectedPrinter
+                  ? `Printer: ${connectedPrinter.name}`
+                  : "80mm Thermal Slip"}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isPrintingSlip || isLoadingPrintSummary}
+                  onClick={() => void handleConfirmThermalPrint()}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <PrintIcon className="h-3.5 w-3.5" />
+                  <span>{isPrintingSlip ? "Printing..." : "Print"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isPrintingSlip}
+                  onClick={() => setPrintModalOpen(false)}
+                  className="inline-flex h-8 cursor-pointer items-center border border-[#71717a] bg-[#e4e4e7] px-3 text-[12px] font-medium text-[#18181b] shadow-2xs hover:bg-white disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -7,6 +7,7 @@ export interface WebUsbOutEndpoint {
 }
 
 export interface WebUsbAlternateInterface {
+  alternateSetting?: number;
   interfaceClass: number;
   endpoints: WebUsbOutEndpoint[];
 }
@@ -32,6 +33,10 @@ export interface WebUsbDevice {
   open(): Promise<void>;
   close(): Promise<void>;
   selectConfiguration(configurationValue: number): Promise<void>;
+  selectAlternateInterface?(
+    interfaceNumber: number,
+    alternateSetting: number
+  ): Promise<void>;
   claimInterface(interfaceNumber: number): Promise<void>;
   transferOut(
     endpointNumber: number,
@@ -262,28 +267,90 @@ export async function openUsbPrinterDevice(
     throw new Error("No USB interfaces exposed by selected printer.");
   }
 
-  // Prefer USB Printer Class (7), fallback to first interface with an OUT endpoint
-  let targetInterface: WebUsbInterface | undefined;
-  let targetEndpoint: WebUsbOutEndpoint | undefined;
+  // Collect all candidate interfaces/alternates that expose an OUT endpoint,
+  // prioritizing USB Printer Class (7) before vendor-specific/serial interfaces.
+  interface UsbCandidate {
+    interfaceNumber: number;
+    currentAltSetting: number;
+    targetAltSetting: number;
+    interfaceClass: number;
+    endpointNumber: number;
+  }
 
+  const candidates: UsbCandidate[] = [];
   for (const iface of config.interfaces) {
-    const outEp = iface.alternate.endpoints.find((ep) => ep.direction === "out");
-    if (iface.alternate.interfaceClass === 7 && outEp) {
-      targetInterface = iface;
-      targetEndpoint = outEp;
+    const alts =
+      iface.alternates && iface.alternates.length > 0
+        ? iface.alternates
+        : [iface.alternate];
+
+    for (const alt of alts) {
+      const outEp = alt.endpoints.find((ep) => ep.direction === "out");
+      if (!outEp) continue;
+      candidates.push({
+        interfaceNumber: iface.interfaceNumber,
+        currentAltSetting: iface.alternate.alternateSetting ?? 0,
+        targetAltSetting: alt.alternateSetting ?? 0,
+        interfaceClass: alt.interfaceClass,
+        endpointNumber: outEp.endpointNumber,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    if (device.opened) {
+      await device.close().catch(() => {});
+    }
+    throw new Error(
+      "Could not find a printable USB OUT endpoint on this device."
+    );
+  }
+
+  candidates.sort((a, b) => {
+    const aIsPrinter = a.interfaceClass === 7 ? 0 : 1;
+    const bIsPrinter = b.interfaceClass === 7 ? 0 : 1;
+    return aIsPrinter - bIsPrinter;
+  });
+
+  let claimed: UsbCandidate | null = null;
+  let lastClaimError: unknown = null;
+
+  for (const candidate of candidates) {
+    try {
+      await device.claimInterface(candidate.interfaceNumber);
+      if (
+        candidate.targetAltSetting !== candidate.currentAltSetting &&
+        typeof device.selectAlternateInterface === "function"
+      ) {
+        await device.selectAlternateInterface(
+          candidate.interfaceNumber,
+          candidate.targetAltSetting
+        );
+      }
+      claimed = candidate;
       break;
-    }
-    if (!targetInterface && outEp) {
-      targetInterface = iface;
-      targetEndpoint = outEp;
+    } catch (err) {
+      lastClaimError = err;
     }
   }
 
-  if (!targetInterface || !targetEndpoint) {
-    throw new Error("Could not find a printable USB OUT endpoint on this device.");
+  if (!claimed) {
+    if (device.opened) {
+      await device.close().catch(() => {});
+    }
+    const rawMsg =
+      lastClaimError instanceof Error
+        ? lastClaimError.message
+        : String(lastClaimError ?? "");
+    if (rawMsg.toLowerCase().includes("claim")) {
+      throw new Error(
+        "Unable to claim USB printer interface: Windows USB Print driver (usbprint.sys) or another tab/app is holding the printer. Close other tabs/POS apps, use Browser Print (keep WebUSB disconnected), or switch the USB driver to WinUSB with Zadig for direct WebUSB."
+      );
+    }
+    throw lastClaimError instanceof Error
+      ? lastClaimError
+      : new Error("Failed to claim USB printer interface.");
   }
-
-  await device.claimInterface(targetInterface.interfaceNumber);
 
   const label =
     [device.manufacturerName, device.productName]
@@ -295,8 +362,8 @@ export async function openUsbPrinterDevice(
     kind: "usb",
     name: label,
     device,
-    interfaceNumber: targetInterface.interfaceNumber,
-    endpointNumber: targetEndpoint.endpointNumber,
+    interfaceNumber: claimed.interfaceNumber,
+    endpointNumber: claimed.endpointNumber,
   };
 }
 
@@ -1442,6 +1509,447 @@ export function openBrowserCashBillThermalPrint(
 ${customerSlip}
 <div class="cut-gap"></div>
 ${officeSlip}
+</body>
+</html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+
+  const docRef = iframe.contentWindow?.document;
+  if (!docRef || !iframe.contentWindow) {
+    iframe.remove();
+    return;
+  }
+
+  docRef.open();
+  docRef.write(html);
+  docRef.close();
+
+  const triggerPrint = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      setTimeout(() => {
+        iframe.remove();
+      }, 1500);
+    }
+  };
+
+  setTimeout(triggerPrint, 250);
+}
+
+export interface CashBookPrintSummary {
+  date: string;
+  opCash: number;
+  cash: number;
+  huidCash: number;
+  cashWithdraw: number;
+  cashDeposit: number;
+  expenses: number;
+  totalCash: number;
+  opUpi: number;
+  upiJama: number;
+  upiKarchu: number;
+  totalUpi: number;
+  bankOp: number;
+  bankJama: number;
+  bankKarchu: number;
+  closingBalance: number;
+  jewelleryDebits: Array<{ name: string; debit: number }>;
+  jewelleryDebitTotal: number;
+}
+
+function renderCashBookSlipToEscPosRaster(
+  summary: CashBookPrintSummary
+): number[] {
+  if (typeof document === "undefined") return [];
+
+  const CANVAS_WIDTH = 576; // 72 bytes * 8 = standard 80mm thermal printable head width
+  const BORDER_X = 2;
+  const BOX_WIDTH = CANVAS_WIDTH - BORDER_X * 2; // 572px
+  const RIGHT_X = BORDER_X + BOX_WIDTH; // 574px
+  const SPLIT_X = 248;
+
+  const formattedDate = formatTokenDateDisplay(summary.date);
+  const fmt = (n: number) => n.toFixed(2);
+
+  type SlipRow = {
+    label: string;
+    value: string;
+    bold?: boolean;
+    sectionBold?: boolean;
+    centerValue?: boolean;
+    doubleBottom?: boolean;
+  };
+
+  const slipRows: SlipRow[] = [
+    { label: "Date", value: formattedDate, centerValue: true, bold: true },
+    { label: "Op. Cash", value: fmt(summary.opCash) },
+    { label: "Cash", value: fmt(summary.cash) },
+    { label: "Huid Cash", value: fmt(summary.huidCash) },
+    { label: "Cash Withdr", value: fmt(summary.cashWithdraw) },
+    { label: "Cash Deposit", value: fmt(summary.cashDeposit) },
+    { label: "Expences", value: fmt(summary.expenses) },
+    {
+      label: "Total Cash",
+      value: fmt(summary.totalCash),
+      bold: true,
+      doubleBottom: true,
+    },
+    { label: "Op. UPI", value: fmt(summary.opUpi), sectionBold: true },
+    { label: "UPI Jama", value: fmt(summary.upiJama) },
+    { label: "UPI Karchu", value: fmt(summary.upiKarchu) },
+    {
+      label: "Total UPI",
+      value: fmt(summary.totalUpi),
+      bold: true,
+      doubleBottom: true,
+    },
+    { label: "Bank OP", value: fmt(summary.bankOp), sectionBold: true },
+    { label: "Bank Jama", value: fmt(summary.bankJama) },
+    { label: "Bank Karchu", value: fmt(summary.bankKarchu) },
+    {
+      label: "Closing Bal",
+      value: fmt(summary.closingBalance),
+      bold: true,
+      doubleBottom: true,
+    },
+  ];
+
+  const REGULAR_FONT = "600 27px Arial, Helvetica, sans-serif";
+  const SECTION_BOLD_FONT = "700 27px Arial, Helvetica, sans-serif";
+  const BOLD_FONT = "700 29px Arial, Helvetica, sans-serif";
+
+  const ROW_H = 44;
+  const DOUBLE_RULE_EXTRA = 6;
+  const TOP_Y = 2;
+
+  let summaryHeight = 0;
+  for (const r of slipRows) {
+    summaryHeight += ROW_H + (r.doubleBottom ? DOUBLE_RULE_EXTRA : 0);
+  }
+
+  const totalHeight = TOP_Y + summaryHeight + 4;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = CANVAS_WIDTH;
+  canvas.height = totalHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return [];
+
+  // Solid white paper background
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, CANVAS_WIDTH, totalHeight);
+
+  ctx.fillStyle = "#000000";
+  ctx.textBaseline = "middle";
+
+  // Top outer border (2px)
+  const boxBottomY = TOP_Y + summaryHeight;
+  ctx.fillRect(BORDER_X, TOP_Y, BOX_WIDTH, 2);
+
+  // Summary section rows
+  let y = TOP_Y;
+  for (let idx = 0; idx < slipRows.length; idx += 1) {
+    const row = slipRows[idx];
+    const midY = y + ROW_H / 2 + 1;
+    ctx.font = row.bold
+      ? BOLD_FONT
+      : row.sectionBold
+        ? SECTION_BOLD_FONT
+        : REGULAR_FONT;
+
+    ctx.textAlign = "left";
+    ctx.fillText(row.label, BORDER_X + 12, midY);
+
+    if (row.centerValue) {
+      ctx.textAlign = "center";
+      ctx.fillText(row.value, SPLIT_X + (RIGHT_X - SPLIT_X) / 2, midY);
+    } else {
+      ctx.textAlign = "right";
+      ctx.fillText(row.value, RIGHT_X - 12, midY);
+    }
+
+    y += ROW_H;
+    const isLast = idx === slipRows.length - 1;
+    if (row.doubleBottom && !isLast) {
+      ctx.fillRect(BORDER_X, y - 1, BOX_WIDTH, 2);
+      ctx.fillRect(BORDER_X, y + 3, BOX_WIDTH, 2);
+      y += DOUBLE_RULE_EXTRA;
+    } else if (isLast && row.doubleBottom) {
+      y += DOUBLE_RULE_EXTRA;
+    } else {
+      ctx.fillRect(BORDER_X, y - 1, BOX_WIDTH, 2);
+    }
+  }
+
+  // Vertical column divider + Left, Right, Bottom outer borders (2px)
+  ctx.fillRect(SPLIT_X, TOP_Y, 2, boxBottomY - TOP_Y);
+  ctx.fillRect(BORDER_X, TOP_Y, 2, boxBottomY - TOP_Y);
+  ctx.fillRect(RIGHT_X - 2, TOP_Y, 2, boxBottomY - TOP_Y);
+  ctx.fillRect(BORDER_X, boxBottomY - 2, BOX_WIDTH, 2);
+
+  // Encode raster strips via GS v 0 (chunks of max 180px height for buffer safety)
+  const imageData = ctx.getImageData(0, 0, CANVAS_WIDTH, totalHeight).data;
+  const widthBytes = CANVAS_WIDTH / 8; // 72
+  const STRIP_H = 180;
+  const bytes: number[] = [0x1b, 0x40, 0x1b, 0x61, 0x01]; // Init + Center
+
+  for (let startY = 0; startY < totalHeight; startY += STRIP_H) {
+    const stripHeight = Math.min(STRIP_H, totalHeight - startY);
+    bytes.push(
+      0x1d,
+      0x76,
+      0x30,
+      0x00,
+      widthBytes & 0xff,
+      (widthBytes >> 8) & 0xff,
+      stripHeight & 0xff,
+      (stripHeight >> 8) & 0xff
+    );
+
+    for (let row = 0; row < stripHeight; row += 1) {
+      const py = startY + row;
+      for (let bx = 0; bx < widthBytes; bx += 1) {
+        let byteVal = 0;
+        for (let bit = 0; bit < 8; bit += 1) {
+          const px = bx * 8 + bit;
+          const idx = (py * CANVAS_WIDTH + px) * 4;
+          const lum =
+            0.299 * imageData[idx] +
+            0.587 * imageData[idx + 1] +
+            0.114 * imageData[idx + 2];
+          if (lum < 185) {
+            byteVal |= 1 << (7 - bit);
+          }
+        }
+        bytes.push(byteVal);
+      }
+    }
+  }
+
+  bytes.push(0x1b, 0x64, 0x05); // Feed 5 lines
+  bytes.push(0x1d, 0x56, 0x42, 0x00); // Partial cut
+  return bytes;
+}
+
+export function buildCashBookEscPosPayload(
+  summary: CashBookPrintSummary
+): Uint8Array {
+  const rasterBytes = renderCashBookSlipToEscPosRaster(summary);
+  if (rasterBytes.length > 0) {
+    return new Uint8Array(rasterBytes);
+  }
+
+  // Non-DOM fallback (48 chars = full 80mm Font A width)
+  const LINE_WIDTH = 48;
+  const singleRule = `${"-".repeat(LINE_WIDTH)}\n`;
+  const doubleRule = `${"=".repeat(LINE_WIDTH)}\n`;
+  const formattedDate = formatTokenDateDisplay(summary.date);
+
+  const bytes: number[] = [];
+  const pushText = (txt: string) => bytes.push(...encodeAscii(txt));
+  const pushCmd = (...cmd: number[]) => bytes.push(...cmd);
+  const pushRow = (label: string, val: number, bold = false) => {
+    if (bold) pushCmd(0x1b, 0x45, 0x01);
+    pushText(padTwoCols(label, val.toFixed(2), LINE_WIDTH) + "\n");
+    if (bold) pushCmd(0x1b, 0x45, 0x00);
+  };
+
+  pushCmd(0x1b, 0x40); // Init
+  pushCmd(0x1b, 0x61, 0x00); // Left align
+
+  pushText(singleRule);
+  pushCmd(0x1b, 0x45, 0x01);
+  pushText(padTwoCols("Date", formattedDate, LINE_WIDTH) + "\n");
+  pushCmd(0x1b, 0x45, 0x00);
+  pushText(singleRule);
+
+  // Cash Section
+  pushRow("Op. Cash", summary.opCash);
+  pushRow("Cash", summary.cash);
+  pushRow("Huid Cash", summary.huidCash);
+  pushRow("Cash Withdr", summary.cashWithdraw);
+  pushRow("Cash Deposit", summary.cashDeposit);
+  pushRow("Expences", summary.expenses);
+  pushText(singleRule);
+  pushRow("Total Cash", summary.totalCash, true);
+  pushText(doubleRule);
+
+  // UPI Section
+  pushRow("Op. UPI", summary.opUpi, true);
+  pushRow("UPI Jama", summary.upiJama);
+  pushRow("UPI Karchu", summary.upiKarchu);
+  pushText(singleRule);
+  pushRow("Total UPI", summary.totalUpi, true);
+  pushText(doubleRule);
+
+  // Bank Section
+  pushRow("Bank OP", summary.bankOp, true);
+  pushRow("Bank Jama", summary.bankJama);
+  pushRow("Bank Karchu", summary.bankKarchu);
+  pushText(singleRule);
+  pushRow("Closing Bal", summary.closingBalance, true);
+  pushText(doubleRule);
+
+  pushCmd(0x1b, 0x64, 0x04); // Feed 4 lines
+  pushCmd(0x1d, 0x56, 0x42, 0x00); // Partial cut
+
+  return new Uint8Array(bytes);
+}
+
+export function openBrowserCashBookThermalPrint(
+  summary: CashBookPrintSummary
+): void {
+  if (typeof document === "undefined") return;
+
+  const formattedDate = escapeHtml(formatTokenDateDisplay(summary.date));
+  const fmt = (n: number) => n.toFixed(2);
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Cash Book Print - ${formattedDate}</title>
+<style>
+  @page {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+  html, body {
+    width: 100%;
+    margin: 0;
+    padding: 1px;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+    color: #000;
+    background: #fff;
+    font-size: 14px;
+  }
+  .receipt-frame {
+    width: 100%;
+    border: 1.5px solid #000;
+    background: #fff;
+  }
+  table.slip {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  table.slip td, table.slip th {
+    padding: 4px 7px;
+    border-bottom: 1px solid #222;
+    font-weight: 500;
+    line-height: 1.35;
+  }
+  table.slip td.lbl {
+    width: 42%;
+    border-right: 1px solid #222;
+    text-align: left;
+    white-space: nowrap;
+  }
+  table.slip td.val {
+    width: 58%;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  table.slip tr.date-row td.val {
+    text-align: center;
+    font-weight: 700;
+  }
+  table.slip tr.summary-row td {
+    font-weight: 700;
+    font-size: 15px;
+    border-bottom: 3px double #000;
+  }
+  table.slip tr.summary-row.last-row td {
+    border-bottom: none;
+  }
+  table.slip tr.section-bold td {
+    font-weight: 700;
+  }
+</style>
+</head>
+<body>
+  <div class="receipt-frame">
+  <table class="slip">
+    <tr class="date-row">
+      <td class="lbl">Date</td>
+      <td class="val">${formattedDate}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Op. Cash</td>
+      <td class="val">${fmt(summary.opCash)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Cash</td>
+      <td class="val">${fmt(summary.cash)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Huid Cash</td>
+      <td class="val">${fmt(summary.huidCash)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Cash Withdr</td>
+      <td class="val">${fmt(summary.cashWithdraw)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Cash Deposit</td>
+      <td class="val">${fmt(summary.cashDeposit)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Expences</td>
+      <td class="val">${fmt(summary.expenses)}</td>
+    </tr>
+    <tr class="summary-row">
+      <td class="lbl">Total Cash</td>
+      <td class="val">${fmt(summary.totalCash)}</td>
+    </tr>
+    <tr class="section-bold">
+      <td class="lbl">Op. UPI</td>
+      <td class="val">${fmt(summary.opUpi)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">UPI Jama</td>
+      <td class="val">${fmt(summary.upiJama)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">UPI Karchu</td>
+      <td class="val">${fmt(summary.upiKarchu)}</td>
+    </tr>
+    <tr class="summary-row">
+      <td class="lbl">Total UPI</td>
+      <td class="val">${fmt(summary.totalUpi)}</td>
+    </tr>
+    <tr class="section-bold">
+      <td class="lbl">Bank OP</td>
+      <td class="val">${fmt(summary.bankOp)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Bank Jama</td>
+      <td class="val">${fmt(summary.bankJama)}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Bank Karchu</td>
+      <td class="val">${fmt(summary.bankKarchu)}</td>
+    </tr>
+    <tr class="summary-row last-row">
+      <td class="lbl">Closing Bal</td>
+      <td class="val">${fmt(summary.closingBalance)}</td>
+    </tr>
+  </table>
+  </div>
 </body>
 </html>`;
 

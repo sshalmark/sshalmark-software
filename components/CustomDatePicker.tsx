@@ -1,12 +1,15 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import {
   CalendarIcon,
@@ -171,8 +174,15 @@ export function CustomDatePicker({
   } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dayButtonRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({
+    position: "fixed",
+    top: -9999,
+    left: -9999,
+    zIndex: 9999,
+  });
 
   const yearOptions = useMemo<SelectOption[]>(() => {
     const list: SelectOption[] = [];
@@ -182,21 +192,67 @@ export function CustomDatePicker({
     return list;
   }, [minYear, maxYear]);
 
+  const updatePopoverPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const popoverWidth = Math.min(296, window.innerWidth - 16);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openUpwards = spaceBelow < 320 && spaceAbove > spaceBelow;
+    const clampedLeft = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - popoverWidth - 8)
+    );
+
+    if (openUpwards) {
+      setPopoverStyle({
+        position: "fixed",
+        left: clampedLeft,
+        bottom: window.innerHeight - rect.top + 4,
+        width: popoverWidth,
+        zIndex: 9999,
+      });
+    } else {
+      setPopoverStyle({
+        position: "fixed",
+        left: clampedLeft,
+        top: rect.bottom + 4,
+        width: popoverWidth,
+        zIndex: 9999,
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
 
+    updatePopoverPosition();
+
     const handlePointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      const inContainer = containerRef.current?.contains(target);
+      const inPopover = popoverRef.current?.contains(target);
+      const inNestedPortal = Boolean(
+        target.closest('[data-popover-panel="true"]')
+      );
+      if (!inContainer && !inPopover && !inNestedPortal) {
         setIsOpen(false);
       }
     };
 
+    const handleReposition = () => updatePopoverPosition();
+
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [isOpen]);
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
+    };
+  }, [isOpen, updatePopoverPosition]);
 
   const openCalendar = () => {
     if (disabled) return;
@@ -409,13 +465,17 @@ export function CustomDatePicker({
         <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-[#8b8d94]" />
       </button>
 
-      {isOpen && (
-        <div
-          data-popover-panel="true"
-          role="dialog"
-          aria-label="Calendar picker"
-          className="absolute left-0 top-[calc(100%+4px)] z-50 w-[296px] rounded-lg border border-[#e4e4e7] bg-white p-3 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.14),0_2px_8px_-2px_rgba(0,0,0,0.06)]"
-        >
+      {isOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            data-popover-panel="true"
+            role="dialog"
+            aria-label="Calendar picker"
+            style={popoverStyle}
+            className="rounded-lg border border-[#e4e4e7] bg-white p-3 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.14),0_2px_8px_-2px_rgba(0,0,0,0.06)]"
+          >
           {/* Month & Year Searchable Dropdowns */}
           <div className="mb-2.5 flex items-center gap-1.5">
             <button
@@ -631,7 +691,8 @@ export function CustomDatePicker({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

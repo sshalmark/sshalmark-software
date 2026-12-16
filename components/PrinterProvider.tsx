@@ -67,11 +67,24 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
   );
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [connectionHint, setConnectionHint] = useState<string | null>(null);
 
   const printerRef = useRef<ConnectedPrinterState | null>(null);
   useEffect(() => {
     printerRef.current = printer;
   }, [printer]);
+
+  // Release claimed USB interface cleanly when tab closes or refreshes
+  useEffect(() => {
+    const releaseUsbOnUnload = () => {
+      const current = printerRef.current;
+      if (current?.kind === "usb" && current.device.opened) {
+        void current.device.close().catch(() => {});
+      }
+    };
+    window.addEventListener("beforeunload", releaseUsbOnUnload);
+    return () => window.removeEventListener("beforeunload", releaseUsbOnUnload);
+  }, []);
 
   const disconnectCurrent = useCallback(async () => {
     const active = printerRef.current;
@@ -107,7 +120,13 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
       setIsReconnecting(true);
       void reconnectSavedPrinter(saved)
         .then((reconnected) => {
-          if (!active || !reconnected) return;
+          if (!reconnected) return;
+          if (!active) {
+            if (reconnected.kind === "usb" && reconnected.device.opened) {
+              void reconnected.device.close().catch(() => {});
+            }
+            return;
+          }
           printerRef.current = reconnected;
           setPrinter(reconnected);
           savePrinterPreference(reconnected);
@@ -190,6 +209,7 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
 
   const connectUsbPrinter = useCallback(async () => {
     setIsConnecting("usb");
+    setConnectionHint(null);
     try {
       await disconnectCurrent();
       const connected = await requestAndConnectUsbPrinter();
@@ -202,11 +222,14 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
       if (err instanceof DOMException && err.name === "NotFoundError") {
         toast.info("USB printer selection cancelled.");
       } else {
-        toast.error(
+        const msg =
           err instanceof Error
             ? err.message
-            : "Failed to connect USB thermal printer."
-        );
+            : "Failed to connect USB thermal printer.";
+        if (msg.toLowerCase().includes("claim")) {
+          setConnectionHint(msg);
+        }
+        toast.error(msg);
       }
     } finally {
       setIsConnecting(null);
@@ -352,7 +375,10 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
         isReconnecting,
         isConnecting,
         isModalOpen,
-        openPrinterModal: () => setIsModalOpen(true),
+        openPrinterModal: () => {
+          setConnectionHint(null);
+          setIsModalOpen(true);
+        },
         closePrinterModal: () => setIsModalOpen(false),
         connectUsbPrinter,
         connectBluetoothPrinter,
@@ -510,6 +536,15 @@ export function PrinterProvider({ children }: { children: ReactNode }) {
                   </div>
                 </button>
               </div>
+
+              {connectionHint && (
+                <div className="rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3 py-2.5 text-[11.5px] leading-relaxed text-[#991b1b]">
+                  <div className="font-medium text-[#7f1d1d]">
+                    USB Interface Locked by Windows / Another App
+                  </div>
+                  <p className="mt-1">{connectionHint}</p>
+                </div>
+              )}
 
               <div className="rounded-md border border-[#f0f1f3] bg-[#fafafa] px-3 py-2 text-[11px] font-normal text-[#6b7280]">
                 Note: WebUSB &amp; Web Bluetooth require Chrome or Edge over
