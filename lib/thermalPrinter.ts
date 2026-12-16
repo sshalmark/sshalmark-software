@@ -1623,9 +1623,9 @@ function renderCashBookSlipToEscPosRaster(
     },
   ];
 
-  const REGULAR_FONT = "600 27px Arial, Helvetica, sans-serif";
-  const SECTION_BOLD_FONT = "700 27px Arial, Helvetica, sans-serif";
-  const BOLD_FONT = "700 29px Arial, Helvetica, sans-serif";
+  const REGULAR_FONT = "400 27px Arial, Helvetica, sans-serif";
+  const SECTION_BOLD_FONT = "500 27px Arial, Helvetica, sans-serif";
+  const BOLD_FONT = "600 28px Arial, Helvetica, sans-serif";
 
   const ROW_H = 44;
   const DOUBLE_RULE_EXTRA = 6;
@@ -1726,7 +1726,7 @@ function renderCashBookSlipToEscPosRaster(
             0.299 * imageData[idx] +
             0.587 * imageData[idx + 1] +
             0.114 * imageData[idx + 2];
-          if (lum < 185) {
+          if (lum < 128) {
             byteVal |= 1 << (7 - bit);
           }
         }
@@ -1849,7 +1849,7 @@ export function openBrowserCashBookThermalPrint(
   table.slip td, table.slip th {
     padding: 4px 7px;
     border-bottom: 1px solid #222;
-    font-weight: 500;
+    font-weight: 400;
     line-height: 1.35;
   }
   table.slip td.lbl {
@@ -1862,14 +1862,14 @@ export function openBrowserCashBookThermalPrint(
     width: 58%;
     text-align: right;
     font-variant-numeric: tabular-nums;
-    font-weight: 600;
+    font-weight: 400;
   }
   table.slip tr.date-row td.val {
     text-align: center;
-    font-weight: 700;
+    font-weight: 500;
   }
   table.slip tr.summary-row td {
-    font-weight: 700;
+    font-weight: 600;
     font-size: 15px;
     border-bottom: 3px double #000;
   }
@@ -1877,7 +1877,7 @@ export function openBrowserCashBookThermalPrint(
     border-bottom: none;
   }
   table.slip tr.section-bold td {
-    font-weight: 700;
+    font-weight: 500;
   }
 </style>
 </head>
