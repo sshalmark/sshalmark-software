@@ -1,17 +1,27 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
-import { BrandMark } from "@/components/Icons";
+import { BrandMark, InstallAppIcon } from "@/components/Icons";
+import { usePwa } from "@/components/PwaProvider";
 import { useToast } from "@/components/ToastProvider";
 
 export function LoginModule() {
   const router = useRouter();
   const toast = useToast();
   const { refreshSession } = useAuth();
+  const {
+    brand,
+    iconVersion,
+    canPromptInstall,
+    isStandalone,
+    isInstalling,
+    triggerInstall,
+  } = usePwa();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -76,27 +86,56 @@ export function LoginModule() {
       <div className="w-full max-w-[410px] overflow-hidden border border-[#71717a] bg-white shadow-sm">
         {/* Copper ERP Window Title Bar */}
         <div className="flex h-10 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
-          <div className="flex items-center gap-2">
-            <span className="flex h-6 w-6 items-center justify-center rounded border border-white/30 bg-white">
-              <BrandMark className="h-3.5 w-3.5" />
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded border border-white/30 bg-white">
+              {brand.hasCustomLogo ? (
+                <Image
+                  src={`/api/pwa-icon?size=72&v=${iconVersion}`}
+                  alt={brand.companyName}
+                  width={22}
+                  height={22}
+                  unoptimized
+                  className="h-5 w-5 object-contain"
+                />
+              ) : (
+                <BrandMark className="h-3.5 w-3.5" />
+              )}
             </span>
-            <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
-              SS HALMARK — LOGIN
+            <span className="truncate text-[13px] font-medium tracking-[0.03em] uppercase">
+              {brand.companyName} — LOGIN
             </span>
           </div>
-          <span className="rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10px]">
+          <span className="shrink-0 rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10px]">
             Encrypted Auth
           </span>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          <div className="border-b border-[#e4e4e7] pb-3">
-            <h1 className="text-[14.5px] font-medium text-[#18181b]">
-              Sign in to SS Halmark
-            </h1>
-            <p className="mt-0.5 text-[11.5px] text-[#52525b]">
-              Authorized personnel only. No self-registration available.
-            </p>
+          <div className="flex items-start justify-between gap-3 border-b border-[#e4e4e7] pb-3">
+            <div className="min-w-0">
+              <h1 className="text-[14.5px] font-medium text-[#18181b]">
+                Sign in to {brand.companyName}
+              </h1>
+              <p className="mt-0.5 text-[11.5px] text-[#52525b]">
+                Authorized personnel only. No self-registration available.
+              </p>
+            </div>
+            {!isStandalone && (
+              <button
+                type="button"
+                disabled={isInstalling}
+                onClick={() => void triggerInstall()}
+                title={
+                  canPromptInstall
+                    ? `Install ${brand.companyName} app`
+                    : `Install ${brand.companyName} as an app`
+                }
+                className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 text-[11.5px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5] disabled:cursor-wait disabled:opacity-60"
+              >
+                <InstallAppIcon className="h-3.5 w-3.5" />
+                <span>{isInstalling ? "Installing..." : "Install App"}</span>
+              </button>
+            )}
           </div>
 
           {errorMsg ? (
