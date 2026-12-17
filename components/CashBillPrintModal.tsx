@@ -24,6 +24,7 @@ export interface CashBillRecord {
   cardPaperRate: number;
   boxNo: string;
   logoEnabled: boolean;
+  testingEnabled?: boolean;
   logoRate: number;
   totalHallmarkAmount: number;
   totalPhotoAmount: number;

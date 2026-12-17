@@ -164,6 +164,7 @@ function mapDocToCashBill(
     cardPaperRate: Number(d.cardPaperRate ?? 0),
     boxNo: String(d.boxNo ?? ""),
     logoEnabled: Boolean(d.logoEnabled),
+    testingEnabled: Boolean(d.testingEnabled),
     logoRate: Number(d.logoRate ?? 0),
     totalHallmarkAmount: Number(d.totalHallmarkAmount ?? 0),
     totalPhotoAmount: Number(d.totalPhotoAmount ?? 0),
@@ -237,8 +238,9 @@ export function CashBillModule() {
   const [cardPaperRate, setCardPaperRate] = useState("");
   const [boxNo, setBoxNo] = useState("");
 
-  // 5. Logo Options
+  // 5. Logo & Testing Options
   const [logoEnabled, setLogoEnabled] = useState(false);
+  const [testingEnabled, setTestingEnabled] = useState(false);
   const [logoRate, setLogoRate] = useState("");
 
   // 6. Amount Details (Discount manual)
@@ -548,6 +550,7 @@ export function CashBillModule() {
     setCardPaperRate("");
     setBoxNo("");
     setLogoEnabled(false);
+    setTestingEnabled(false);
     setLogoRate("");
     setDiscount("");
     setCashAmount("");
@@ -577,6 +580,7 @@ export function CashBillModule() {
     setCardPaperRate(row.cardPaperRate ? String(row.cardPaperRate) : "");
     setBoxNo(row.boxNo);
     setLogoEnabled(row.logoEnabled);
+    setTestingEnabled(Boolean(row.testingEnabled));
     setLogoRate(row.logoRate ? String(row.logoRate) : "");
     setDiscount(row.discount ? String(row.discount) : "");
     setCashAmount(row.cashAmount ? String(row.cashAmount) : "");
@@ -664,6 +668,7 @@ export function CashBillModule() {
       cardPaperRate: Number(cardPaperRate || 0),
       boxNo: boxNo.trim(),
       logoEnabled,
+      testingEnabled,
       logoRate: logoEnabled ? Number(logoRate || 0) : 0,
       totalHallmarkAmount: amounts.totalHallmarkAmount,
       totalPhotoAmount: amounts.totalPhotoAmount,
@@ -1372,6 +1377,20 @@ export function CashBillModule() {
                             className="h-3.5 w-3.5 accent-[#18a957]"
                           />
                           <span>Logo</span>
+                        </label>
+                        <label
+                          className={`flex items-center gap-1 text-[#1e3a8a] ${
+                            isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={testingEnabled}
+                            onChange={(e) => setTestingEnabled(e.target.checked)}
+                            disabled={isSaving || isRestrictedCardEdit}
+                            className="h-3.5 w-3.5 accent-[#18a957]"
+                          />
+                          <span>Testing</span>
                         </label>
                       </div>
                     </div>
