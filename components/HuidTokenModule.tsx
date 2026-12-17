@@ -195,6 +195,7 @@ export function HuidTokenModule() {
   // Today's list
   const [todayTokens, setTodayTokens] = useState<HuidTokenRecord[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [isRestrictedCardEdit, setIsRestrictedCardEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<HuidTokenRecord | null>(
     null
   );
@@ -206,6 +207,7 @@ export function HuidTokenModule() {
   const [newPartyOpen, setNewPartyOpen] = useState(false);
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
+  const deliveryCheckboxRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
   const isSubmittingRef = useRef(false);
 
@@ -362,6 +364,7 @@ export function HuidTokenModule() {
     const activeDate = todayIso || getTodayIso();
     const year = activeDate.slice(0, 4);
     setEditingId(null);
+    setIsRestrictedCardEdit(false);
     setBillSequence(nextSeq);
     setBillNo(formatYearSerialBillNo(year, nextSeq));
     setTokenDate(activeDate);
@@ -390,12 +393,9 @@ export function HuidTokenModule() {
     openBrowserHuidThermalPrint(token, businessInfo, 2);
   };
 
-  const handleStartEdit = (row: HuidTokenRecord) => {
-    if (!isSuperAdmin) {
-      toast.error("Only Super Admin can edit HUID Tokens.");
-      return;
-    }
+  const populateFormFromToken = (row: HuidTokenRecord) => {
     setEditingId(row.id);
+    setSelectedRowId(row.id);
     setBillNo(row.billNo);
     setTokenDate(row.tokenDate);
     setCustomerId(row.customerId);
@@ -405,12 +405,31 @@ export function HuidTokenModule() {
     setTotalWeight(row.totalWeight ? String(row.totalWeight) : "");
     setBoxNo(row.boxNo);
     setDelivery(row.delivery);
+  };
+
+  const handleOpenTokenFromList = (row: HuidTokenRecord) => {
+    populateFormFromToken(row);
+    setIsRestrictedCardEdit(true);
+    toast.info(
+      `Opened Token #${row.billNo}. Only Delivery checkbox can be edited.`
+    );
+    requestAnimationFrame(() => deliveryCheckboxRef.current?.focus());
+  };
+
+  const handleStartEdit = (row: HuidTokenRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit HUID Tokens.");
+      return;
+    }
+    populateFormFromToken(row);
+    setIsRestrictedCardEdit(false);
     toast.info(`Editing Token #${row.billNo}.`);
     firstFieldRef.current?.focus();
   };
 
   const handleCancelEdit = () => {
     resetForm(billSequence);
+    setSelectedRowId(null);
     toast.info("Edit cancelled.");
     firstFieldRef.current?.focus();
   };
@@ -419,8 +438,8 @@ export function HuidTokenModule() {
     event.preventDefault();
     if (isSubmittingRef.current) return;
 
-    if (editingId && !isSuperAdmin) {
-      toast.error("Only Super Admin can update HUID Tokens.");
+    if (editingId && !isRestrictedCardEdit && !isSuperAdmin) {
+      toast.error("Only Super Admin can edit all HUID Token fields.");
       return;
     }
     if (!billNo.trim()) {
@@ -470,35 +489,68 @@ export function HuidTokenModule() {
       const currentToday = todayIso || getTodayIso();
 
       if (editingId) {
-        await serverUpdateDoc(
-          doc(db, "huidTokens", editingId),
-          payloadBase,
-          "huidTokens:update"
-        );
-
         const existing = todayTokens.find((t) => t.id === editingId);
-        const updatedRecord: HuidTokenRecord = {
-          id: editingId,
-          ...payloadBase,
-          createdAtMs: existing?.createdAtMs ?? Date.now(),
-        };
 
-        if (
-          payloadBase.tokenDate === currentToday ||
-          (payloadBase.tokenDate >= searchFromDate &&
-            payloadBase.tokenDate <= searchToDate)
-        ) {
-          setTodayTokens((prev) =>
-            prev.map((t) => (t.id === editingId ? updatedRecord : t))
+        if (isRestrictedCardEdit && existing) {
+          await serverUpdateDoc(
+            doc(db, "huidTokens", editingId),
+            { delivery },
+            "huidTokens:updateDelivery"
           );
-        } else {
-          setTodayTokens((prev) => prev.filter((t) => t.id !== editingId));
-        }
 
-        resetForm(billSequence);
-        setSelectedRowId(null);
-        toast.success(`HUID Token #${updatedRecord.billNo} updated.`);
-        pendingFocusFirstRef.current = true;
+          const updatedRecord: HuidTokenRecord = {
+            ...existing,
+            delivery,
+          };
+
+          if (
+            updatedRecord.tokenDate === currentToday ||
+            (updatedRecord.tokenDate >= searchFromDate &&
+              updatedRecord.tokenDate <= searchToDate)
+          ) {
+            setTodayTokens((prev) =>
+              prev.map((t) => (t.id === editingId ? updatedRecord : t))
+            );
+          } else {
+            setTodayTokens((prev) => prev.filter((t) => t.id !== editingId));
+          }
+
+          resetForm(billSequence);
+          setSelectedRowId(null);
+          toast.success(
+            `HUID Token #${updatedRecord.billNo} delivery status updated.`
+          );
+          pendingFocusFirstRef.current = true;
+        } else {
+          await serverUpdateDoc(
+            doc(db, "huidTokens", editingId),
+            payloadBase,
+            "huidTokens:update"
+          );
+
+          const updatedRecord: HuidTokenRecord = {
+            id: editingId,
+            ...payloadBase,
+            createdAtMs: existing?.createdAtMs ?? Date.now(),
+          };
+
+          if (
+            payloadBase.tokenDate === currentToday ||
+            (payloadBase.tokenDate >= searchFromDate &&
+              payloadBase.tokenDate <= searchToDate)
+          ) {
+            setTodayTokens((prev) =>
+              prev.map((t) => (t.id === editingId ? updatedRecord : t))
+            );
+          } else {
+            setTodayTokens((prev) => prev.filter((t) => t.id !== editingId));
+          }
+
+          resetForm(billSequence);
+          setSelectedRowId(null);
+          toast.success(`HUID Token #${updatedRecord.billNo} updated.`);
+          pendingFocusFirstRef.current = true;
+        }
       } else {
         const now = Timestamp.now();
         const docRef = await serverAddDoc(
@@ -826,10 +878,17 @@ export function HuidTokenModule() {
                 </div>
 
                 {editingId && (
-                  <div className="pt-2">
+                  <div className="space-y-1 pt-2">
                     <span className="inline-flex rounded border border-[#bfdbfe] bg-[#eff6ff] px-2 py-0.5 text-[11px] font-medium text-[#1d4ed8]">
-                      Editing #{billNo}
+                      {isRestrictedCardEdit
+                        ? `Card Edit: #${billNo}`
+                        : `Editing #${billNo}`}
                     </span>
+                    {isRestrictedCardEdit && (
+                      <p className="text-[10.5px] leading-snug text-[#52525b]">
+                        Only the 1 Delivery checkbox below is editable.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -857,8 +916,8 @@ export function HuidTokenModule() {
                         value={billNo}
                         onValueChange={setBillNo}
                         placeholder="YYYY1"
-                        disabled={isSaving}
-                        className="h-7 w-28 rounded-sm border border-[#94a3b8] bg-white px-2 text-center text-[13px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-7 w-28 rounded-sm border border-[#94a3b8] bg-white px-2 text-center text-[13px] font-medium text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
 
@@ -877,7 +936,7 @@ export function HuidTokenModule() {
                           onChange={setTokenDate}
                           placeholder="Select date"
                           compact
-                          disabled={isSaving}
+                          disabled={isSaving || isRestrictedCardEdit}
                         />
                       </div>
                     </div>
@@ -906,14 +965,14 @@ export function HuidTokenModule() {
                           emptyMessage="No customers found"
                           allowClear
                           compact
-                          disabled={isSaving}
+                          disabled={isSaving || isRestrictedCardEdit}
                         />
                       </div>
                       <button
                         type="button"
                         onClick={() => setNewPartyOpen(true)}
-                        disabled={isSaving}
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 text-[11px] font-medium text-[#047857] hover:bg-[#d1fae5]"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 text-[11px] font-medium text-[#047857] hover:bg-[#d1fae5] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         + New
                       </button>
@@ -932,8 +991,8 @@ export function HuidTokenModule() {
                         value={licenceNo}
                         onChange={(e) => setLicenceNo(e.target.value)}
                         placeholder="BIS Licence No."
-                        disabled={isSaving}
-                        className="h-7 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-[#e5e7eb] px-2.5 text-[12.5px] font-medium text-[#171717] focus:border-[#18a957] focus:bg-white focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-7 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-[#e5e7eb] px-2.5 text-[12.5px] font-medium text-[#171717] focus:border-[#18a957] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
 
@@ -950,8 +1009,8 @@ export function HuidTokenModule() {
                         value={noOfItems}
                         onValueChange={setNoOfItems}
                         placeholder="Items"
-                        disabled={isSaving}
-                        className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
 
@@ -968,8 +1027,8 @@ export function HuidTokenModule() {
                         value={totalWeight}
                         onValueChange={setTotalWeight}
                         placeholder="Weight (g)"
-                        disabled={isSaving}
-                        className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
 
@@ -986,8 +1045,8 @@ export function HuidTokenModule() {
                         value={boxNo}
                         onChange={(e) => setBoxNo(e.target.value)}
                         placeholder="Box no"
-                        disabled={isSaving}
-                        className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-7 w-40 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
                   </div>
@@ -998,6 +1057,7 @@ export function HuidTokenModule() {
                   <div className="flex items-center justify-center border-y border-[#e7c7c7] bg-[#fceeee] py-2">
                     <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[#991b1b]">
                       <input
+                        ref={deliveryCheckboxRef}
                         id="ht-delivery"
                         type="checkbox"
                         checked={delivery}
@@ -1177,7 +1237,7 @@ export function HuidTokenModule() {
                     displayedTokens.map((row, idx) => (
                       <tr
                         key={row.id}
-                        onClick={() => setSelectedRowId(row.id)}
+                        onClick={() => handleOpenTokenFromList(row)}
                         className={`cursor-pointer border-b border-[#cbd5e1] transition-colors ${
                           editingId === row.id || selectedRowId === row.id
                             ? "bg-[#eff6ff]"
