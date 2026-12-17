@@ -255,6 +255,7 @@ export function CashBillModule() {
   // Today's Cash Bills List
   const [todayBills, setTodayBills] = useState<CashBillRecord[]>([]);
   const [editingBillId, setEditingBillId] = useState<string | null>(null);
+  const [isRestrictedCardEdit, setIsRestrictedCardEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CashBillRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -264,6 +265,7 @@ export function CashBillModule() {
   const [newPartyOpen, setNewPartyOpen] = useState(false);
 
   const firstFieldRef = useRef<HTMLInputElement>(null);
+  const firstRestrictedEditRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
   const isSubmittingRef = useRef(false);
 
@@ -526,6 +528,7 @@ export function CashBillModule() {
     const activeDate = todayIso || getTodayIso();
     const resolvedMonthKey = targetMonthKey || getMonthYearKey(activeDate);
     setEditingBillId(null);
+    setIsRestrictedCardEdit(false);
     setBillMonthKey(resolvedMonthKey);
     setBillSequence(nextSeq);
     setBillNo(formatBillNo(resolvedMonthKey, nextSeq));
@@ -553,12 +556,9 @@ export function CashBillModule() {
     setCustomInWords(null);
   };
 
-  const handleStartEdit = (row: CashBillRecord) => {
-    if (!isSuperAdmin) {
-      toast.error("Only Super Admin can edit Cash Bills.");
-      return;
-    }
+  const populateFormFromBill = (row: CashBillRecord) => {
     setEditingBillId(row.id);
+    setSelectedRowId(row.id);
     setBillMonthKey(row.billMonthKey || getMonthYearKey(row.billDate));
     setBillNo(row.billNo);
     setBillDate(row.billDate);
@@ -583,21 +583,39 @@ export function CashBillModule() {
     setUpiAmount(row.upiAmount ? String(row.upiAmount) : "");
     setNarration(row.narration);
     setCustomInWords(row.inWords || null);
+  };
 
+  const handleOpenBillFromList = (row: CashBillRecord) => {
+    populateFormFromBill(row);
+    setIsRestrictedCardEdit(true);
+    toast.info(
+      `Opened ${row.billNo}. Only Cash/Credit/Delivery & Amount details can be edited.`
+    );
+    requestAnimationFrame(() => firstRestrictedEditRef.current?.focus());
+  };
+
+  const handleStartEdit = (row: CashBillRecord) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit Cash Bills.");
+      return;
+    }
+    populateFormFromBill(row);
+    setIsRestrictedCardEdit(false);
     toast.info(`Editing ${row.billNo}.`);
     firstFieldRef.current?.focus();
   };
 
   const handleCancelEdit = () => {
     resetForm(billSequence, billMonthKey);
+    setSelectedRowId(null);
     toast.info("Edit cancelled.");
     firstFieldRef.current?.focus();
   };
 
   const handleSaveBill = async (shouldPrint: boolean) => {
     if (isSubmittingRef.current) return;
-    if (editingBillId && !isSuperAdmin) {
-      toast.error("Only Super Admin can update Cash Bills.");
+    if (editingBillId && !isRestrictedCardEdit && !isSuperAdmin) {
+      toast.error("Only Super Admin can edit all Cash Bill fields.");
       return;
     }
     if (!billNo.trim()) {
@@ -665,36 +683,81 @@ export function CashBillModule() {
       const currentToday = todayIso || getTodayIso();
 
       if (editingBillId) {
-        await serverUpdateDoc(
-          doc(db, "cashBills", editingBillId),
-          payloadBase,
-          "cashBills:update"
-        );
-
         const existing = todayBills.find((b) => b.id === editingBillId);
-        const updatedRecord: CashBillRecord = {
-          id: editingBillId,
-          ...payloadBase,
-          createdAtMs: existing?.createdAtMs ?? Date.now(),
-        };
 
-        const matchesRange =
-          (!searchFromDate || payloadBase.billDate >= searchFromDate) &&
-          (!searchToDate || payloadBase.billDate <= searchToDate);
-        setTodayBills((prev) =>
-          payloadBase.billDate === currentToday || matchesRange
-            ? prev.map((b) => (b.id === editingBillId ? updatedRecord : b))
-            : prev.filter((b) => b.id !== editingBillId)
-        );
+        if (isRestrictedCardEdit && existing) {
+          const limitedPatch = {
+            paymentType: payloadBase.paymentType,
+            delivered: payloadBase.delivered,
+            discount: payloadBase.discount,
+            finalAmount: roundTwo(
+              Math.max(0, existing.grossAmount - payloadBase.discount)
+            ),
+            cashAmount: payloadBase.cashAmount,
+            upiAmount: payloadBase.upiAmount,
+            inWords: amountToIndianWords(
+              roundTwo(Math.max(0, existing.grossAmount - payloadBase.discount))
+            ),
+          };
+          await serverUpdateDoc(
+            doc(db, "cashBills", editingBillId),
+            limitedPatch,
+            "cashBills:updateLimited"
+          );
 
-        resetForm(billSequence, getMonthYearKey(currentToday));
-        setSelectedRowId(null);
-        toast.success(`Cash Bill ${updatedRecord.billNo} updated.`);
+          const updatedRecord: CashBillRecord = {
+            ...existing,
+            ...limitedPatch,
+          };
 
-        if (shouldPrint) {
-          void initiateThermalPrint(updatedRecord);
+          const matchesRange =
+            (!searchFromDate || updatedRecord.billDate >= searchFromDate) &&
+            (!searchToDate || updatedRecord.billDate <= searchToDate);
+          setTodayBills((prev) =>
+            updatedRecord.billDate === currentToday || matchesRange
+              ? prev.map((b) => (b.id === editingBillId ? updatedRecord : b))
+              : prev.filter((b) => b.id !== editingBillId)
+          );
+
+          resetForm(billSequence, getMonthYearKey(currentToday));
+          setSelectedRowId(null);
+          toast.success(`Cash Bill ${updatedRecord.billNo} updated.`);
+
+          if (shouldPrint) {
+            void initiateThermalPrint(updatedRecord);
+          }
+          pendingFocusFirstRef.current = true;
+        } else {
+          await serverUpdateDoc(
+            doc(db, "cashBills", editingBillId),
+            payloadBase,
+            "cashBills:update"
+          );
+
+          const updatedRecord: CashBillRecord = {
+            id: editingBillId,
+            ...payloadBase,
+            createdAtMs: existing?.createdAtMs ?? Date.now(),
+          };
+
+          const matchesRange =
+            (!searchFromDate || payloadBase.billDate >= searchFromDate) &&
+            (!searchToDate || payloadBase.billDate <= searchToDate);
+          setTodayBills((prev) =>
+            payloadBase.billDate === currentToday || matchesRange
+              ? prev.map((b) => (b.id === editingBillId ? updatedRecord : b))
+              : prev.filter((b) => b.id !== editingBillId)
+          );
+
+          resetForm(billSequence, getMonthYearKey(currentToday));
+          setSelectedRowId(null);
+          toast.success(`Cash Bill ${updatedRecord.billNo} updated.`);
+
+          if (shouldPrint) {
+            void initiateThermalPrint(updatedRecord);
+          }
+          pendingFocusFirstRef.current = true;
         }
-        pendingFocusFirstRef.current = true;
       } else {
         const now = Timestamp.now();
         const docRef = await serverAddDoc(
@@ -1006,10 +1069,17 @@ export function CashBillModule() {
                 </div>
 
                 {editingBillId && (
-                  <div className="pt-1">
+                  <div className="space-y-1 pt-1">
                     <span className="inline-flex rounded border border-[#bfdbfe] bg-[#eff6ff] px-2 py-0.5 text-[10.5px] font-medium text-[#1d4ed8]">
-                      Editing {billNo}
+                      {isRestrictedCardEdit
+                        ? `Card Edit: ${billNo}`
+                        : `Editing ${billNo}`}
                     </span>
+                    {isRestrictedCardEdit && (
+                      <p className="text-[10px] leading-snug text-[#52525b]">
+                        Only Cash / Credit / Delivery &amp; Amount below are editable.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1060,7 +1130,7 @@ export function CashBillModule() {
                           onChange={(d) => void handleBillDateChange(d)}
                           placeholder="Select date"
                           compact
-                          disabled={isSaving}
+                          disabled={isSaving || isRestrictedCardEdit}
                         />
                       </div>
                     </div>
@@ -1089,14 +1159,14 @@ export function CashBillModule() {
                           emptyMessage="No customers found"
                           allowClear
                           compact
-                          disabled={isSaving}
+                          disabled={isSaving || isRestrictedCardEdit}
                         />
                       </div>
                       <button
                         type="button"
                         onClick={() => setNewPartyOpen(true)}
-                        disabled={isSaving}
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded border border-[#bbf7d0] bg-[#ecfdf5] px-1.5 text-[10.5px] font-medium text-[#047857] hover:bg-[#d1fae5]"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded border border-[#bbf7d0] bg-[#ecfdf5] px-1.5 text-[10.5px] font-medium text-[#047857] hover:bg-[#d1fae5] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         +New
                       </button>
@@ -1124,8 +1194,8 @@ export function CashBillModule() {
                         value={cell}
                         onChange={(e) => setCell(e.target.value)}
                         placeholder="Mobile number"
-                        disabled={isSaving}
-                        className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-6.5 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
 
@@ -1136,8 +1206,8 @@ export function CashBillModule() {
                         value={seal}
                         onChange={(e) => setSeal(e.target.value)}
                         placeholder="SEAL"
-                        disabled={isSaving}
-                        className="h-6.5 w-full rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-6.5 w-full rounded-sm border border-[#94a3b8] bg-white px-2 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
                   </div>
@@ -1146,6 +1216,7 @@ export function CashBillModule() {
                   <div className="flex flex-wrap items-center justify-around gap-3 border-y border-[#e7c7c7] bg-[#fceeee] px-3 py-1.5 text-[12px] font-medium text-[#991b1b]">
                     <label className="flex cursor-pointer items-center gap-1.5">
                       <input
+                        ref={firstRestrictedEditRef}
                         type="radio"
                         name="paymentType"
                         value="Cash"
@@ -1196,8 +1267,8 @@ export function CashBillModule() {
                           value={noOfItems}
                           onValueChange={setNoOfItems}
                           placeholder="Items"
-                          disabled={isSaving}
-                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
 
@@ -1214,8 +1285,8 @@ export function CashBillModule() {
                           value={cardOrPaper}
                           onChange={(e) => setCardOrPaper(e.target.value)}
                           placeholder="0"
-                          disabled={isSaving}
-                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
 
@@ -1232,8 +1303,8 @@ export function CashBillModule() {
                           value={noOfLogos}
                           onValueChange={setNoOfLogos}
                           placeholder="0"
-                          disabled={isSaving}
-                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
 
@@ -1250,42 +1321,54 @@ export function CashBillModule() {
                           value={totalWeight}
                           onValueChange={setTotalWeight}
                           placeholder="Weight"
-                          disabled={isSaving}
-                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
 
                       <div className="flex items-center justify-center gap-4 text-[11.5px] font-medium text-[#171717] sm:col-span-7">
-                        <label className="flex cursor-pointer items-center gap-1">
+                        <label
+                          className={`flex items-center gap-1 ${
+                            isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+                          }`}
+                        >
                           <input
                             type="radio"
                             name="cardPaperType"
                             value="Card"
                             checked={cardPaperType === "Card"}
                             onChange={() => setCardPaperType("Card")}
-                            disabled={isSaving}
+                            disabled={isSaving || isRestrictedCardEdit}
                             className="h-3.5 w-3.5 accent-[#18a957]"
                           />
                           <span>Card</span>
                         </label>
-                        <label className="flex cursor-pointer items-center gap-1">
+                        <label
+                          className={`flex items-center gap-1 ${
+                            isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+                          }`}
+                        >
                           <input
                             type="radio"
                             name="cardPaperType"
                             value="Paper"
                             checked={cardPaperType === "Paper"}
                             onChange={() => setCardPaperType("Paper")}
-                            disabled={isSaving}
+                            disabled={isSaving || isRestrictedCardEdit}
                             className="h-3.5 w-3.5 accent-[#18a957]"
                           />
                           <span>Paper</span>
                         </label>
-                        <label className="flex cursor-pointer items-center gap-1 text-[#1e3a8a]">
+                        <label
+                          className={`flex items-center gap-1 text-[#1e3a8a] ${
+                            isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+                          }`}
+                        >
                           <input
                             type="checkbox"
                             checked={logoEnabled}
                             onChange={(e) => setLogoEnabled(e.target.checked)}
-                            disabled={isSaving}
+                            disabled={isSaving || isRestrictedCardEdit}
                             className="h-3.5 w-3.5 accent-[#18a957]"
                           />
                           <span>Logo</span>
@@ -1308,8 +1391,8 @@ export function CashBillModule() {
                           value={boxNo}
                           onChange={(e) => setBoxNo(e.target.value)}
                           placeholder="Box"
-                          disabled={isSaving}
-                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
                       <div className="flex flex-col">
@@ -1325,8 +1408,8 @@ export function CashBillModule() {
                           value={pcsRate}
                           onValueChange={setPcsRate}
                           placeholder="0.00"
-                          disabled={isSaving}
-                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
                       <div className="flex flex-col">
@@ -1342,8 +1425,8 @@ export function CashBillModule() {
                           value={cardPaperRate}
                           onValueChange={setCardPaperRate}
                           placeholder="0.00"
-                          disabled={isSaving}
-                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                          disabled={isSaving || isRestrictedCardEdit}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
                       <div className="flex flex-col">
@@ -1359,8 +1442,8 @@ export function CashBillModule() {
                           value={logoRate}
                           onValueChange={setLogoRate}
                           placeholder="0.00"
-                          disabled={isSaving || !logoEnabled}
-                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:bg-[#f4f4f5]"
+                          disabled={isSaving || isRestrictedCardEdit || !logoEnabled}
+                          className="h-6 rounded-sm border border-[#94a3b8] bg-white px-2 text-right text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                         />
                       </div>
                     </div>
@@ -1491,8 +1574,8 @@ export function CashBillModule() {
                         value={narration}
                         onChange={(e) => setNarration(e.target.value)}
                         placeholder="Remarks..."
-                        disabled={isSaving}
-                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#94a3b8] bg-white px-2 text-[11.5px] text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
 
@@ -1508,8 +1591,8 @@ export function CashBillModule() {
                         type="text"
                         value={effectiveInWords}
                         onChange={(e) => setCustomInWords(e.target.value)}
-                        disabled={isSaving}
-                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#e2e8f0] bg-[#fafafa] px-2 text-[11px] text-[#1e3a8a] focus:border-[#18a957] focus:bg-white focus:outline-none"
+                        disabled={isSaving || isRestrictedCardEdit}
+                        className="h-6 min-w-0 flex-1 rounded-sm border border-[#e2e8f0] bg-[#fafafa] px-2 text-[11px] text-[#1e3a8a] focus:border-[#18a957] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                       />
                     </div>
                   </div>
@@ -1754,7 +1837,7 @@ export function CashBillModule() {
                     displayedBills.map((row, idx) => (
                       <tr
                         key={row.id}
-                        onClick={() => setSelectedRowId(row.id)}
+                        onClick={() => handleOpenBillFromList(row)}
                         className={`cursor-pointer border-b border-[#cbd5e1] transition-colors ${
                           editingBillId === row.id || selectedRowId === row.id
                             ? "bg-[#eff6ff]"

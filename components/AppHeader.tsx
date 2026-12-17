@@ -17,12 +17,14 @@ import {
   CategoryIcon,
   ChevronDownIcon,
   CloseIcon,
+  InstallAppIcon,
   MenuHamburgerIcon,
   PrintIcon,
   SearchIcon,
   SubMenuIcon,
 } from "@/components/Icons";
 import { usePrinter } from "@/components/PrinterProvider";
+import { usePwa } from "@/components/PwaProvider";
 import { useAuth } from "@/components/AuthProvider";
 
 export function AppHeader() {
@@ -31,6 +33,13 @@ export function AppHeader() {
   const { session, isSuperAdmin, canAccessPath, logout } = useAuth();
   const { connectedPrinter, rememberedPrinter, isReconnecting, openPrinterModal } =
     usePrinter();
+  const {
+    brand: pwaBrand,
+    canPromptInstall,
+    isStandalone,
+    isInstalling,
+    triggerInstall,
+  } = usePwa();
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -350,8 +359,30 @@ export function AppHeader() {
             </nav>
           </div>
 
-          {/* Right: Connect Printer + Quick Search pill + Minimal Avatar + Mobile trigger */}
+          {/* Right: Install App + Connect Printer + Quick Search pill + Minimal Avatar + Mobile trigger */}
           <div className="flex shrink-0 items-center gap-2.5">
+            {!isStandalone && (
+              <button
+                type="button"
+                disabled={isInstalling}
+                onClick={() => {
+                  closeAllMenus();
+                  void triggerInstall();
+                }}
+                title={
+                  canPromptInstall
+                    ? `Install ${pwaBrand.companyName} app`
+                    : `Install ${pwaBrand.companyName} on your device`
+                }
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[#bbf7d0] bg-[#ecfdf5] px-2.5 text-[12px] font-medium text-[#047857] transition-colors hover:bg-[#d1fae5]/70 disabled:cursor-wait disabled:opacity-60"
+              >
+                <InstallAppIcon className="h-3.5 w-3.5 text-[#18a957]" />
+                <span className="hidden sm:inline">
+                  {isInstalling ? "Installing..." : "Install App"}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
