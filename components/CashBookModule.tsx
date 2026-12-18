@@ -554,7 +554,6 @@ async function fetchCashBookPrintSummary(
     crSnap,
     expSnap,
     bankEntrySnap,
-    huidSnap,
   ] = await Promise.all([
     serverGetDocs(collection(db, "banks"), "banks:cashBookPrint"),
     serverGetDocs(
@@ -574,27 +573,11 @@ async function fetchCashBookPrintSummary(
     ),
     serverGetDocs(collection(db, "expenses"), "expenses:cashBookPrint"),
     serverGetDocs(collection(db, "bankEntries"), "bankEntries:cashBookPrint"),
-    serverGetDocs(
-      query(
-        collection(db, "huidTokens"),
-        where("tokenDate", ">=", monthStart),
-        where("tokenDate", "<=", selectedDate)
-      ),
-      "huidTokens:cashBookPrint"
-    ),
   ]);
 
   let opCash = 0;
   let cashToday = 0;
   let huidCash = 0;
-  for (const docSnap of huidSnap.docs) {
-    const tDate = String(docSnap.data().tokenDate ?? "").trim();
-    if (tDate === selectedDate) {
-      huidCash += 1;
-    } else if (tDate >= monthStart && tDate < selectedDate) {
-      opCash += 1;
-    }
-  }
   const cashWithdraw = 0;
   const cashDeposit = 0;
   let expensesMonth = 0;
@@ -612,7 +595,7 @@ async function fetchCashBookPrintSummary(
     bankOp += Number(docSnap.data().openingBalance ?? 0);
   }
 
-  // Cash Bills
+  // Cash Bills (count entered Cash amount; only fallback to Final Amount if both Cash & UPI are 0 on a Cash-type bill)
   for (const docSnap of cbSnap.docs) {
     const d = docSnap.data();
     const date = String(d.billDate ?? "").trim();
@@ -621,7 +604,11 @@ async function fetchCashBookPrintSummary(
     const upiAmt = roundTwo(Number(d.upiAmount ?? 0));
     const finalAmt = roundTwo(Number(d.finalAmount ?? 0));
     const effectiveCash =
-      cashAmt > 0 ? cashAmt : paymentType === "Cash" ? finalAmt : 0;
+      cashAmt > 0
+        ? cashAmt
+        : upiAmt === 0 && paymentType === "Cash"
+          ? finalAmt
+          : 0;
 
     if (date === selectedDate) {
       cashToday += effectiveCash;
@@ -632,7 +619,7 @@ async function fetchCashBookPrintSummary(
     }
   }
 
-  // Receipts (strictly < selectedDate for OP balances; selectedDate adds to Cash / UPI Jama)
+  // Receipts (crm/receipt): Cash on selectedDate -> HUID Cash; RTGS on selectedDate -> UPI Jama; before selectedDate -> OP Cash / OP UPI
   for (const docSnap of rcSnap.docs) {
     const d = docSnap.data();
     const date = String(d.entryDate ?? "").trim();
@@ -650,7 +637,7 @@ async function fetchCashBookPrintSummary(
         if (paymentMode === "RTGS") {
           upiJama += paidCash;
         } else {
-          cashToday += paidCash;
+          huidCash += paidCash;
         }
       }
     }
