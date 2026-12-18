@@ -1,9 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   collection,
+  doc,
   orderBy,
   query,
   Timestamp,
@@ -12,11 +21,24 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { serverGetDocs } from "@/lib/firestoreServer";
-import { PrintIcon } from "@/components/Icons";
+import {
+  serverDeleteDoc,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
+import { focusNextFormControl } from "@/lib/keyboardNav";
+import { useAuth } from "@/components/AuthProvider";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
+import { CloseIcon, PrintIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
+import { NumberInput } from "@/components/NumberInput";
 import { useToast } from "@/components/ToastProvider";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
 
 interface JournalRegisterRow {
   id: string;
@@ -40,6 +62,20 @@ const DEFAULT_GROUPS = [
   "Dealer",
   "Retailer",
   "Job Work",
+];
+
+const DEFAULT_EXPENSE_LEDGERS = [
+  "Office Expenses",
+  "Staff Salary",
+  "Shop Rent",
+  "Electricity Bill",
+  "Lab Chemicals & Consumables",
+  "Laser Machine Maintenance",
+  "Tea & Refreshments",
+  "Courier & Postage",
+  "Printing & Stationery",
+  "Travel & Conveyance",
+  "Misc Expenses",
 ];
 
 function roundTwo(n: number): number {
@@ -164,6 +200,7 @@ async function fetchExpensesInRange(
 
 export function ExpensesRegisterModule() {
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   // Filter selections
   const [groupName, setGroupName] = useState("All Ledgers");
@@ -180,6 +217,22 @@ export function ExpensesRegisterModule() {
   const [rawRows, setRawRows] = useState<JournalRegisterRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isFetchingRange, setIsFetchingRange] = useState(false);
+
+  // Super Admin Edit / Delete state
+  const [editingRow, setEditingRow] = useState<JournalRegisterRow | null>(null);
+  const [editVoucherNo, setEditVoucherNo] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [editLedgerName, setEditLedgerName] = useState("");
+  const [editPaidType, setEditPaidType] = useState<"Cash" | "PhonePe">("Cash");
+  const [editDebitAmount, setEditDebitAmount] = useState("");
+  const [editCreditAmount, setEditCreditAmount] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<JournalRegisterRow | null>(
+    null
+  );
+  const [isDeleting, setIsDeleting] = useState(false);
+  const isSubmittingEditRef = useRef(false);
 
   // Initial load: customers + today's expenses
   useEffect(() => {
@@ -292,6 +345,216 @@ export function ExpensesRegisterModule() {
       window.print();
     }, 30);
   };
+
+  useEffect(() => {
+    if (!editingRow || isUpdating) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setEditingRow(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [editingRow, isUpdating]);
+
+  const handleOpenEdit = (row: JournalRegisterRow) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit Expenses Register entries.");
+      return;
+    }
+    const debitVal = row.paidType === "PhonePe" ? row.ppKarchu : row.cashKharchu;
+    const creditVal = row.paidType === "PhonePe" ? row.ppJama : row.cashJama;
+
+    setEditingRow(row);
+    setEditVoucherNo(row.entryNo);
+    setEditDate(row.entryDate);
+    setEditLedgerName(row.ledgerName);
+    setEditPaidType(row.paidType);
+    setEditDebitAmount(debitVal > 0 ? String(debitVal) : "");
+    setEditCreditAmount(creditVal > 0 ? String(creditVal) : "");
+    setEditDescription(row.description);
+  };
+
+  const handleEditFormKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Enter") return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest('[data-popover-panel="true"]') ||
+      target.hasAttribute("data-enter-control") ||
+      target.tagName === "BUTTON"
+    ) {
+      return;
+    }
+    if (target.tagName === "TEXTAREA" && event.shiftKey) return;
+    event.preventDefault();
+    focusNextFormControl(target);
+  };
+
+  const handleSaveEdit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmittingEditRef.current || !editingRow) return;
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can update Expenses Register entries.");
+      return;
+    }
+    if (!editVoucherNo.trim()) {
+      toast.error("Entry No. is required.");
+      return;
+    }
+    if (!editDate) {
+      toast.error("Please select a Date.");
+      return;
+    }
+    if (!editLedgerName.trim()) {
+      toast.error("Please select a Ledger Name.");
+      return;
+    }
+
+    const debitNum = roundTwo(Number(editDebitAmount || 0));
+    const creditNum = roundTwo(Number(editCreditAmount || 0));
+
+    if (
+      Number.isNaN(debitNum) ||
+      Number.isNaN(creditNum) ||
+      debitNum < 0 ||
+      creditNum < 0 ||
+      (debitNum <= 0 && creditNum <= 0)
+    ) {
+      toast.error(
+        "Please enter an amount in Debit (Kharchu) or Credit (Jama)."
+      );
+      return;
+    }
+    if (debitNum > 0 && creditNum > 0) {
+      toast.error(
+        "Enter either Debit (Kharchu) or Credit (Jama) per voucher, not both."
+      );
+      return;
+    }
+
+    const cleanLedger = editLedgerName.trim();
+    const cleanVoucherNo = editVoucherNo.trim();
+    const cleanDesc = editDescription.trim();
+    const amountVal = debitNum > 0 ? debitNum : creditNum;
+    const entryType = debitNum > 0 ? "debit" : "credit";
+    const isPhonePe = editPaidType === "PhonePe";
+
+    const updatePayload = {
+      voucherNo: cleanVoucherNo,
+      entryNo: cleanVoucherNo,
+      expenseDate: editDate,
+      entryDate: editDate,
+      ledgerName: cleanLedger,
+      expenseName: cleanLedger,
+      particulars: cleanLedger,
+      paymentMode: editPaidType,
+      debitAmount: debitNum,
+      creditAmount: creditNum,
+      amount: amountVal,
+      entryType,
+      narration: cleanDesc,
+      description: cleanDesc,
+    };
+
+    isSubmittingEditRef.current = true;
+    setIsUpdating(true);
+    try {
+      await serverUpdateDoc(
+        doc(db, "expenses", editingRow.id),
+        updatePayload,
+        "expenses:updateRegister"
+      );
+
+      const resolvedGroup =
+        customerGroupMap.get(cleanLedger.toLowerCase()) || "Expenses";
+      const updatedRow: JournalRegisterRow = {
+        ...editingRow,
+        entryNo: cleanVoucherNo,
+        entryDate: editDate,
+        groupName: resolvedGroup,
+        ledgerName: cleanLedger,
+        ppJama: isPhonePe ? creditNum : 0,
+        ppKarchu: isPhonePe ? debitNum : 0,
+        cashJama: isPhonePe ? 0 : creditNum,
+        cashKharchu: isPhonePe ? 0 : debitNum,
+        description: cleanDesc,
+        paidType: editPaidType,
+      };
+
+      const inSelectedRange =
+        (!fromDate || updatedRow.entryDate >= fromDate) &&
+        (!toDate || updatedRow.entryDate <= toDate);
+
+      setRawRows((prev) => {
+        const nextList = inSelectedRange
+          ? prev.map((r) => (r.id === updatedRow.id ? updatedRow : r))
+          : prev.filter((r) => r.id !== updatedRow.id);
+        return [...nextList].sort((a, b) => {
+          if (a.entryDate !== b.entryDate) {
+            return b.entryDate.localeCompare(a.entryDate);
+          }
+          return b.createdAtMs - a.createdAtMs;
+        });
+      });
+
+      setEditingRow(null);
+      toast.success(`Voucher #${updatedRow.entryNo} updated.`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to update journal entry."
+      );
+    } finally {
+      isSubmittingEditRef.current = false;
+      setIsUpdating(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !isSuperAdmin) {
+      setDeleteTarget(null);
+      return;
+    }
+
+    setIsDeleting(true);
+    try {
+      await serverDeleteDoc(
+        doc(db, "expenses", deleteTarget.id),
+        "expenses:deleteRegister"
+      );
+      const deletedId = deleteTarget.id;
+      const label = deleteTarget.entryNo || deleteTarget.ledgerName;
+      setRawRows((prev) => prev.filter((r) => r.id !== deletedId));
+      if (editingRow?.id === deletedId) {
+        setEditingRow(null);
+      }
+      setDeleteTarget(null);
+      toast.success(`Voucher #${label} deleted.`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Unable to delete journal entry."
+      );
+      setDeleteTarget(null);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const editLedgerOptions = useMemo<SelectOption[]>(() => {
+    const merged = new Set<string>(DEFAULT_EXPENSE_LEDGERS);
+    for (const name of allLedgerNames) {
+      if (name) merged.add(name);
+    }
+    for (const r of rawRows) {
+      if (r.ledgerName) merged.add(r.ledgerName);
+    }
+    if (editLedgerName.trim()) {
+      merged.add(editLedgerName.trim());
+    }
+    return Array.from(merged)
+      .sort((a, b) => a.localeCompare(b))
+      .map((n) => ({ value: n, label: n }));
+  }, [allLedgerNames, editLedgerName, rawRows]);
 
   const groupOptions = useMemo<SelectOption[]>(() => {
     const set = new Set<string>(DEFAULT_GROUPS);
@@ -568,9 +831,18 @@ export function ExpensesRegisterModule() {
                 >
                   Description
                 </th>
-                <th className="w-24 px-2.5 py-1.5 text-[11.5px] font-medium">
+                <th
+                  className={`w-24 px-2.5 py-1.5 text-[11.5px] font-medium ${
+                    isSuperAdmin ? "border-r border-[#94a3b8]" : ""
+                  }`}
+                >
                   Paid Type
                 </th>
+                {isSuperAdmin && (
+                  <th className="w-20 px-2.5 py-1.5 text-right text-[11.5px] font-medium print:hidden">
+                    Action
+                  </th>
+                )}
               </tr>
             </thead>
 
@@ -598,7 +870,14 @@ export function ExpensesRegisterModule() {
                     <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/60 px-2.5 py-1.5" />
                     <td className="border-r border-[#cbd5e1] bg-[#f5c7cb]/60 px-2.5 py-1.5" />
                     <td className="border-r border-[#cbd5e1] px-2.5 py-1.5" />
-                    <td className="px-2.5 py-1.5" />
+                    <td
+                      className={`px-2.5 py-1.5 ${
+                        isSuperAdmin ? "border-r border-[#cbd5e1]" : ""
+                      }`}
+                    />
+                    {isSuperAdmin && (
+                      <td className="px-2.5 py-1.5 print:hidden" />
+                    )}
                   </tr>
                 ))
               ) : displayedRows.length === 0 ? (
@@ -619,7 +898,12 @@ export function ExpensesRegisterModule() {
                       estimatePrintMode ? "print:hidden" : ""
                     }`}
                   />
-                  <td className="px-2.5 py-2" />
+                  <td
+                    className={`px-2.5 py-2 ${
+                      isSuperAdmin ? "border-r border-[#cbd5e1]" : ""
+                    }`}
+                  />
+                  {isSuperAdmin && <td className="px-2.5 py-2 print:hidden" />}
                 </tr>
               ) : (
                 displayedRows.map((row, idx) => (
@@ -658,9 +942,27 @@ export function ExpensesRegisterModule() {
                     >
                       {row.description || "—"}
                     </td>
-                    <td className="px-2.5 py-1.5 text-[11.5px] font-medium text-[#1e3a8a]">
+                    <td
+                      className={`px-2.5 py-1.5 text-[11.5px] font-medium text-[#1e3a8a] ${
+                        isSuperAdmin ? "border-r border-[#cbd5e1]" : ""
+                      }`}
+                    >
                       {row.paidType}
                     </td>
+                    {isSuperAdmin && (
+                      <td className="px-2 py-1 print:hidden">
+                        <div className="flex items-center justify-end gap-1">
+                          <EditActionButton
+                            onClick={() => handleOpenEdit(row)}
+                            label={`Edit voucher ${row.entryNo || row.ledgerName}`}
+                          />
+                          <DeleteActionButton
+                            onClick={() => setDeleteTarget(row)}
+                            label={`Delete voucher ${row.entryNo || row.ledgerName}`}
+                          />
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -725,6 +1027,226 @@ export function ExpensesRegisterModule() {
           </div>
         </div>
       </div>
+
+      {/* Super Admin Edit Voucher Modal */}
+      {isSuperAdmin && editingRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Edit Voucher ${editingRow.entryNo}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-4 py-6 backdrop-blur-[1px] print:hidden"
+          onClick={isUpdating ? undefined : () => setEditingRow(null)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded border border-[#64748b] bg-white shadow-[0_20px_50px_-12px_rgba(0,0,0,0.22)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex h-9 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
+              <span className="text-[12.5px] font-medium tracking-[0.03em] uppercase">
+                Edit Journal Entry — #{editingRow.entryNo || "Voucher"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingRow(null)}
+                disabled={isUpdating}
+                aria-label="Close edit modal"
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25 disabled:opacity-50"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveEdit}
+              onKeyDown={handleEditFormKeyDown}
+              className="space-y-3 p-4 text-[12px]"
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="jer-edit-no"
+                    className="font-medium text-[#1e3a8a]"
+                  >
+                    Entry No. <span className="text-[#dc2626]">*</span>
+                  </label>
+                  <input
+                    id="jer-edit-no"
+                    type="text"
+                    value={editVoucherNo}
+                    onChange={(e) => setEditVoucherNo(e.target.value)}
+                    disabled={isUpdating}
+                    className="h-7.5 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="jer-edit-date"
+                    className="font-medium text-[#1e3a8a]"
+                  >
+                    Date <span className="text-[#dc2626]">*</span>
+                  </label>
+                  <CustomDatePicker
+                    id="jer-edit-date"
+                    ariaLabel="Voucher Date"
+                    value={editDate}
+                    onChange={setEditDate}
+                    placeholder="Select date"
+                    compact
+                    disabled={isUpdating}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="jer-edit-ledger"
+                  className="font-medium text-[#1e3a8a]"
+                >
+                  Ledger Name <span className="text-[#dc2626]">*</span>
+                </label>
+                <SearchableSelect
+                  id="jer-edit-ledger"
+                  ariaLabel="Ledger Name"
+                  value={editLedgerName}
+                  onChange={setEditLedgerName}
+                  options={editLedgerOptions}
+                  placeholder="Select Ledger Name"
+                  searchPlaceholder="Search ledger..."
+                  emptyMessage="No matching ledger"
+                  compact
+                  disabled={isUpdating}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="font-medium text-[#1e3a8a]">Paid Type</span>
+                <div className="flex items-center gap-6 rounded-sm border border-[#e7c7c7] bg-[#fceeee] px-3 py-1.5 font-medium text-[#991b1b]">
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="radio"
+                      name="jerEditPaidType"
+                      value="Cash"
+                      checked={editPaidType === "Cash"}
+                      onChange={() => setEditPaidType("Cash")}
+                      disabled={isUpdating}
+                      className="h-3.5 w-3.5 accent-[#991b1b]"
+                    />
+                    <span>Cash</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="radio"
+                      name="jerEditPaidType"
+                      value="PhonePe"
+                      checked={editPaidType === "PhonePe"}
+                      onChange={() => setEditPaidType("PhonePe")}
+                      disabled={isUpdating}
+                      className="h-3.5 w-3.5 accent-[#991b1b]"
+                    />
+                    <span>PhonePe / UPI</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="jer-edit-debit"
+                    className="font-medium text-[#881337]"
+                  >
+                    {editPaidType === "PhonePe"
+                      ? "PP Karchu (Debit)"
+                      : "Cash Kharchu (Debit)"}
+                  </label>
+                  <NumberInput
+                    id="jer-edit-debit"
+                    maxDecimals={2}
+                    value={editDebitAmount}
+                    onValueChange={(val) => {
+                      setEditDebitAmount(val);
+                      if (val && Number(val) > 0) setEditCreditAmount("");
+                    }}
+                    placeholder="0.00"
+                    disabled={isUpdating}
+                    className="h-7.5 rounded-sm border border-[#94a3b8] bg-[#f5c7cb]/35 px-2.5 text-right text-[12px] font-medium text-[#171717] focus:border-[#18a957] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="jer-edit-credit"
+                    className="font-medium text-[#1e1b4b]"
+                  >
+                    {editPaidType === "PhonePe"
+                      ? "PP Jama (Credit)"
+                      : "Cash Jama (Credit)"}
+                  </label>
+                  <NumberInput
+                    id="jer-edit-credit"
+                    maxDecimals={2}
+                    value={editCreditAmount}
+                    onValueChange={(val) => {
+                      setEditCreditAmount(val);
+                      if (val && Number(val) > 0) setEditDebitAmount("");
+                    }}
+                    placeholder="0.00"
+                    disabled={isUpdating}
+                    className="h-7.5 rounded-sm border border-[#94a3b8] bg-[#c7c7f5]/35 px-2.5 text-right text-[12px] font-medium text-[#171717] focus:border-[#18a957] focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="jer-edit-desc"
+                  className="font-medium text-[#1e3a8a]"
+                >
+                  Description
+                </label>
+                <input
+                  id="jer-edit-desc"
+                  type="text"
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  placeholder="Remarks / description"
+                  disabled={isUpdating}
+                  className="h-7.5 rounded-sm border border-[#94a3b8] bg-white px-2.5 text-[12px] text-[#171717] focus:border-[#18a957] focus:outline-none"
+                />
+              </div>
+
+              <div className="-mx-4 -mb-4 flex items-center justify-end gap-2 border-t border-[#94a3b8] bg-[#c7c9ce]/75 px-4 py-2">
+                <button
+                  type="submit"
+                  disabled={isUpdating}
+                  className="inline-flex h-7.5 cursor-pointer items-center justify-center rounded border border-[#14904a] bg-[#18a957] px-4 text-[12px] font-medium text-white shadow-2xs hover:bg-[#14904a] disabled:opacity-60"
+                >
+                  {isUpdating ? "Updating..." : "Update Voucher"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => setEditingRow(null)}
+                  className="inline-flex h-7.5 cursor-pointer items-center justify-center rounded border border-[#64748b] bg-[#e9eaed] px-3.5 text-[12px] font-normal text-[#171717] hover:bg-white disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Delete Journal Entry"
+        description={`Are you sure you want to delete voucher "#${
+          deleteTarget?.entryNo || deleteTarget?.ledgerName || ""
+        }"? This action cannot be undone.`}
+        isDeleting={isDeleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }
