@@ -1047,6 +1047,9 @@ export interface PrintableCashBill {
   seal: string;
   paymentType: "Cash" | "Credit" | "Delivery";
   delivered?: boolean;
+  logoEnabled?: boolean;
+  logoLabel?: string;
+  testingEnabled?: boolean;
   noOfItems: number;
   totalWeight: number;
   cardOrPaper: string;
@@ -1082,6 +1085,8 @@ export async function buildCashBillEscPosPayload(
   const logosStr = String(bill.noOfLogos ?? 0);
   const boxStr = bill.boxNo?.trim() || "-";
   const sealStr = bill.seal?.trim() || "-";
+  const logoLabelStr = bill.logoLabel?.trim() || "";
+  const isTesting = Boolean(bill.testingEnabled);
   const paymentLabel = bill.delivered
     ? `${bill.paymentType} (Delivered)`
     : bill.paymentType;
@@ -1106,7 +1111,7 @@ export async function buildCashBillEscPosPayload(
     }
     pushCmd(0x1b, 0x2d, 0x01); // Underline ON
     pushCmd(0x1b, 0x45, 0x01);
-    pushText("FOR TESTING\n");
+    pushText(isTesting ? "FOR TESTING\n" : "CASH BILL\n");
     pushCmd(0x1b, 0x45, 0x00);
     pushCmd(0x1b, 0x2d, 0x00);
 
@@ -1141,6 +1146,14 @@ export async function buildCashBillEscPosPayload(
     pushText(
       padTwoCols(`Box No : ${boxStr}`, `Seal :- ${sealStr}`, LINE_WIDTH) + "\n"
     );
+    if (logoLabelStr) {
+      pushText(`Logo Label : ${logoLabelStr}\n`);
+    }
+    if (isTesting) {
+      pushCmd(0x1b, 0x45, 0x01);
+      pushText("Testing : YES\n");
+      pushCmd(0x1b, 0x45, 0x00);
+    }
 
     pushText(doubleRule);
   };
@@ -1216,6 +1229,8 @@ export function openBrowserCashBillThermalPrint(
   const logosStr = String(bill.noOfLogos ?? 0);
   const boxStr = escapeHtml(bill.boxNo?.trim() || "—");
   const sealStr = escapeHtml(bill.seal?.trim() || "—");
+  const logoLabelStr = escapeHtml(bill.logoLabel?.trim() || "");
+  const isTesting = Boolean(bill.testingEnabled);
   const paymentType = escapeHtml(bill.paymentType);
   const deliveredTag = bill.delivered
     ? `<span class="delivered-pill">Delivered</span>`
@@ -1235,7 +1250,7 @@ export function openBrowserCashBillThermalPrint(
       <div class="title-wrap">
         <div class="company">${title}</div>
         ${phone ? `<div class="phone">Phone: ${phone}</div>` : ""}
-        <div class="subtitle">FOR TESTING</div>
+        <div class="subtitle">${isTesting ? "FOR TESTING" : "CASH BILL"}</div>
       </div>
     </div>
 
@@ -1272,6 +1287,14 @@ export function openBrowserCashBillThermalPrint(
       <span>Box No : <strong>${boxStr}</strong></span>
       <span>Seal :- <strong>${sealStr}</strong></span>
     </div>
+    ${
+      logoLabelStr || isTesting
+        ? `<div class="grid-two">
+             <span>${logoLabelStr ? `Logo Label : <strong>${logoLabelStr}</strong>` : ""}</span>
+             <span>${isTesting ? "<strong>Testing : YES</strong>" : ""}</span>
+           </div>`
+        : ""
+    }
 
     <div class="rule-double"></div>
   `;

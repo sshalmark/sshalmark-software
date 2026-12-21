@@ -164,6 +164,7 @@ function mapDocToCashBill(
     cardPaperRate: Number(d.cardPaperRate ?? 0),
     boxNo: String(d.boxNo ?? ""),
     logoEnabled: Boolean(d.logoEnabled),
+    logoLabel: String(d.logoLabel ?? "").trim(),
     testingEnabled: Boolean(d.testingEnabled),
     logoRate: Number(d.logoRate ?? 0),
     totalHallmarkAmount: Number(d.totalHallmarkAmount ?? 0),
@@ -206,7 +207,7 @@ export function CashBillModule() {
   const [searchFromDate, setSearchFromDate] = useState("");
   const [searchToDate, setSearchToDate] = useState("");
   const [statusFilter, setStatusFilter] = useState<
-    "ALL" | "CASH" | "CREDIT" | "DELIVERY"
+    "ALL" | "CREDIT" | "CASH" | "UPI" | "PENDING" | "DELIVERY"
   >("ALL");
   const [searchCustomerId, setSearchCustomerId] = useState("");
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
@@ -240,6 +241,7 @@ export function CashBillModule() {
 
   // 5. Logo & Testing Options
   const [logoEnabled, setLogoEnabled] = useState(false);
+  const [logoLabel, setLogoLabel] = useState("");
   const [testingEnabled, setTestingEnabled] = useState(false);
   const [logoRate, setLogoRate] = useState("");
 
@@ -550,6 +552,7 @@ export function CashBillModule() {
     setCardPaperRate("");
     setBoxNo("");
     setLogoEnabled(false);
+    setLogoLabel("");
     setTestingEnabled(false);
     setLogoRate("");
     setDiscount("");
@@ -580,6 +583,7 @@ export function CashBillModule() {
     setCardPaperRate(row.cardPaperRate ? String(row.cardPaperRate) : "");
     setBoxNo(row.boxNo);
     setLogoEnabled(row.logoEnabled);
+    setLogoLabel(row.logoLabel ?? "");
     setTestingEnabled(Boolean(row.testingEnabled));
     setLogoRate(row.logoRate ? String(row.logoRate) : "");
     setDiscount(row.discount ? String(row.discount) : "");
@@ -668,6 +672,7 @@ export function CashBillModule() {
       cardPaperRate: Number(cardPaperRate || 0),
       boxNo: boxNo.trim(),
       logoEnabled,
+      logoLabel: logoLabel.trim(),
       testingEnabled,
       logoRate: logoEnabled ? Number(logoRate || 0) : 0,
       totalHallmarkAmount: amounts.totalHallmarkAmount,
@@ -929,8 +934,18 @@ export function CashBillModule() {
   const displayedBills = useMemo(() => {
     return todayBills.filter((row) => {
       if (searchCustomerId && row.customerId !== searchCustomerId) return false;
-      if (statusFilter === "CASH" && row.paymentType !== "Cash") return false;
       if (statusFilter === "CREDIT" && row.paymentType !== "Credit") return false;
+      if (
+        statusFilter === "CASH" &&
+        !(
+          row.cashAmount > 0 ||
+          (row.paymentType === "Cash" && row.upiAmount <= 0)
+        )
+      ) {
+        return false;
+      }
+      if (statusFilter === "UPI" && row.upiAmount <= 0) return false;
+      if (statusFilter === "PENDING" && row.delivered) return false;
       if (statusFilter === "DELIVERY" && !row.delivered) return false;
       return true;
     });
@@ -1330,7 +1345,7 @@ export function CashBillModule() {
                         />
                       </div>
 
-                      <div className="flex items-center justify-center gap-4 text-[11.5px] font-medium text-[#171717] sm:col-span-7">
+                      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11.5px] font-medium text-[#171717] sm:col-span-7">
                         <label
                           className={`flex items-center gap-1 ${
                             isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
@@ -1363,20 +1378,32 @@ export function CashBillModule() {
                           />
                           <span>Paper</span>
                         </label>
-                        <label
-                          className={`flex items-center gap-1 text-[#1e3a8a] ${
-                            isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
-                          }`}
-                        >
+                        <div className="flex items-center gap-1.5">
+                          <label
+                            className={`flex items-center gap-1 text-[#1e3a8a] ${
+                              isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={logoEnabled}
+                              onChange={(e) => setLogoEnabled(e.target.checked)}
+                              disabled={isSaving || isRestrictedCardEdit}
+                              className="h-3.5 w-3.5 accent-[#18a957]"
+                            />
+                            <span>Logo</span>
+                          </label>
                           <input
-                            type="checkbox"
-                            checked={logoEnabled}
-                            onChange={(e) => setLogoEnabled(e.target.checked)}
+                            id="cb-logo-label"
+                            type="text"
+                            value={logoLabel}
+                            onChange={(e) => setLogoLabel(e.target.value)}
+                            placeholder="Logo label"
+                            aria-label="Logo Label"
                             disabled={isSaving || isRestrictedCardEdit}
-                            className="h-3.5 w-3.5 accent-[#18a957]"
+                            className="h-6 w-24 rounded-sm border border-[#94a3b8] bg-white px-1.5 text-[11px] font-normal text-[#171717] focus:border-[#18a957] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#f4f4f5] disabled:text-[#52525b]"
                           />
-                          <span>Logo</span>
-                        </label>
+                        </div>
                         <label
                           className={`flex items-center gap-1 text-[#1e3a8a] ${
                             isRestrictedCardEdit ? "cursor-not-allowed opacity-70" : "cursor-pointer"
@@ -1723,15 +1750,21 @@ export function CashBillModule() {
                       value={statusFilter}
                       onChange={(v) =>
                         setStatusFilter(
-                          v === "CASH" || v === "CREDIT" || v === "DELIVERY"
+                          v === "CREDIT" ||
+                            v === "CASH" ||
+                            v === "UPI" ||
+                            v === "PENDING" ||
+                            v === "DELIVERY"
                             ? v
                             : "ALL"
                         )
                       }
                       options={[
                         { value: "ALL", label: "All" },
-                        { value: "CASH", label: "Cash" },
                         { value: "CREDIT", label: "Credit" },
+                        { value: "CASH", label: "Cash" },
+                        { value: "UPI", label: "UPI" },
+                        { value: "PENDING", label: "Pending" },
                         { value: "DELIVERY", label: "Delivery" },
                       ]}
                       compact

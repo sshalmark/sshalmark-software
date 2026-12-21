@@ -24,6 +24,7 @@ export interface CashBillRecord {
   cardPaperRate: number;
   boxNo: string;
   logoEnabled: boolean;
+  logoLabel?: string;
   testingEnabled?: boolean;
   logoRate: number;
   totalHallmarkAmount: number;
@@ -138,9 +139,16 @@ export function CashBillPrintModal({
             </div>
 
             <div className="flex flex-col items-start justify-between sm:items-end print:items-end">
-              <span className="rounded border border-[#171717] px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[#171717]">
-                Cash Bill
-              </span>
+              <div className="flex items-center gap-1.5">
+                {bill.testingEnabled && (
+                  <span className="rounded border border-[#171717] bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[#171717]">
+                    Testing
+                  </span>
+                )}
+                <span className="rounded border border-[#171717] px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[#171717]">
+                  Cash Bill
+                </span>
+              </div>
               <div className="mt-2 text-left text-[11.5px] sm:text-right print:text-right">
                 <div>
                   <span className="text-[#52525b]">Bill No: </span>
@@ -281,6 +289,7 @@ export function CashBillPrintModal({
                   </td>
                   <td className="border border-[#e4e4e7] px-2.5 py-2 font-medium">
                     Logo Charges {bill.logoEnabled ? "" : "(Not Applied)"}
+                    {bill.logoLabel ? ` — ${bill.logoLabel}` : ""}
                   </td>
                   <td className="border border-[#e4e4e7] px-2.5 py-2 text-right">
                     {bill.noOfLogos}
