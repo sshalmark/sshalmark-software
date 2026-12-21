@@ -580,7 +580,7 @@ async function fetchCashBookPrintSummary(
   let huidCash = 0;
   const cashWithdraw = 0;
   const cashDeposit = 0;
-  let expensesMonth = 0;
+  let expensesToday = 0;
 
   let opUpi = 0;
   let upiJama = 0;
@@ -619,22 +619,24 @@ async function fetchCashBookPrintSummary(
     }
   }
 
-  // Receipts (crm/receipt): Cash on selectedDate -> HUID Cash; RTGS on selectedDate -> UPI Jama; before selectedDate -> OP Cash / OP UPI
+  // Receipts (crm/receipt): Cash on selectedDate -> HUID Cash; RTGS/UPI on selectedDate -> UPI Jama; before selectedDate -> OP Cash / OP UPI
   for (const docSnap of rcSnap.docs) {
     const d = docSnap.data();
     const date = String(d.entryDate ?? "").trim();
     const paidCash = roundTwo(Number(d.paidCash ?? 0));
-    const paymentMode = String(d.paymentMode ?? "Cash").trim();
+    const modeLower = String(d.paymentMode ?? "Cash").trim().toLowerCase();
+    const isUpiOrRtgs =
+      modeLower === "rtgs" || modeLower === "upi" || modeLower === "phonepe";
 
     if (paidCash > 0 && date >= monthStart) {
       if (date < selectedDate) {
-        if (paymentMode === "RTGS") {
+        if (isUpiOrRtgs) {
           opUpi += paidCash;
         } else {
           opCash += paidCash;
         }
       } else if (date === selectedDate) {
-        if (paymentMode === "RTGS") {
+        if (isUpiOrRtgs) {
           upiJama += paidCash;
         } else {
           huidCash += paidCash;
@@ -712,17 +714,14 @@ async function fetchCashBookPrintSummary(
         opUpi += isCredit ? creditAmt : -debitAmt;
       }
     } else {
-      if (date >= monthStart && date < selectedDate && isCredit) {
-        opCash += creditAmt;
-      } else if (date === selectedDate && isCredit) {
-        cashToday += creditAmt;
-      } else if (
-        date >= monthStart &&
-        date <= selectedDate &&
-        !isCredit &&
-        debitAmt > 0
-      ) {
-        expensesMonth += debitAmt;
+      if (date === selectedDate) {
+        if (isCredit) {
+          cashToday += creditAmt;
+        } else if (debitAmt > 0) {
+          expensesToday += debitAmt;
+        }
+      } else if (date >= monthStart && date < selectedDate) {
+        opCash += isCredit ? creditAmt : -debitAmt;
       }
     }
   }
@@ -766,7 +765,7 @@ async function fetchCashBookPrintSummary(
   const rOpCash = roundTwo(opCash);
   const rCash = roundTwo(cashToday);
   const rHuid = roundTwo(huidCash);
-  const rExpenses = roundTwo(expensesMonth);
+  const rExpenses = roundTwo(expensesToday);
   const totalCash = roundTwo(
     rOpCash + rCash + rHuid + cashWithdraw - cashDeposit - rExpenses
   );
