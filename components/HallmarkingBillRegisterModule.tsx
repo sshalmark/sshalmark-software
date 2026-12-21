@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   collection,
+  doc,
   orderBy,
   query,
   Timestamp,
@@ -13,11 +16,18 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { serverGetDocs } from "@/lib/firestoreServer";
+import { serverDeleteDoc, serverGetDocs } from "@/lib/firestoreServer";
+import { useAuth } from "@/components/AuthProvider";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { PrintIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
+
+const ConfirmDeleteModal = dynamic(
+  () => import("@/components/ActionButtons").then((m) => m.ConfirmDeleteModal),
+  { ssr: false }
+);
 
 interface CustomerOption {
   id: string;
@@ -157,7 +167,9 @@ async function fetchBillsInRange(
 }
 
 export function HallmarkingBillRegisterModule() {
+  const router = useRouter();
   const toast = useToast();
+  const { isSuperAdmin } = useAuth();
 
   // Filters
   const [fromDate, setFromDate] = useState("");
@@ -172,6 +184,8 @@ export function HallmarkingBillRegisterModule() {
   const [rawRows, setRawRows] = useState<HallmarkingBillRegRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isFetchingRange, setIsFetchingRange] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<HallmarkingBillRegRow | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Initial load: customers + userAccounts + today's hallmarking bills
   useEffect(() => {
@@ -285,6 +299,40 @@ export function HallmarkingBillRegisterModule() {
     setWithCancelledBills(false);
     void loadRange(today, today, "");
     toast.info("Filters reset to today.");
+  };
+
+  const handleEditBill = (row: HallmarkingBillRegRow) => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can edit Hallmarking Bills.");
+      return;
+    }
+    router.push(`/transactions/hallmarking-bill?editId=${encodeURIComponent(row.id)}`);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can delete Hallmarking Bills.");
+      setDeleteTarget(null);
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      await serverDeleteDoc(
+        doc(db, "hallmarkingBills", deleteTarget.id),
+        "hallmarkingBills:deleteRegister"
+      );
+      setRawRows((prev) => prev.filter((item) => item.id !== deleteTarget.id));
+      toast.success(
+        `Hallmarking Bill ${deleteTarget.billNo || deleteTarget.licenseeName} deleted.`
+      );
+      setDeleteTarget(null);
+    } catch (error) {
+      console.error("Failed to delete hallmarking bill:", error);
+      toast.error("Failed to delete hallmarking bill.");
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const customerOptions = useMemo<SelectOption[]>(() => {
@@ -580,9 +628,18 @@ export function HallmarkingBillRegisterModule() {
               <th className="w-22 border-r border-[#94a3b8] px-2 py-1.5 text-[11.5px] font-medium">
                 User
               </th>
-              <th className="w-22 px-2 py-1.5 text-center text-[11.5px] font-medium">
+              <th
+                className={`w-22 px-2 py-1.5 text-center text-[11.5px] font-medium ${
+                  isSuperAdmin ? "border-r border-[#94a3b8]" : ""
+                }`}
+              >
                 Cancelled
               </th>
+              {isSuperAdmin && (
+                <th className="sticky right-0 z-20 w-20 border-l border-[#94a3b8] bg-[#8ed3f4] px-2 py-1.5 text-center text-[11.5px] font-medium shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.16)] print:hidden">
+                  Action
+                </th>
+              )}
             </tr>
           </thead>
 
@@ -604,12 +661,17 @@ export function HallmarkingBillRegisterModule() {
                       <div className="h-3.5 w-14 rounded bg-[#e2e8f0]" />
                     </td>
                   ))}
+                  {isSuperAdmin && (
+                    <td className="sticky right-0 z-10 border-l border-[#cbd5e1] bg-white px-2 py-1.5 print:hidden">
+                      <div className="mx-auto h-3.5 w-12 rounded bg-[#e2e8f0]" />
+                    </td>
+                  )}
                 </tr>
               ))
             ) : displayedRows.length === 0 ? (
               <tr className="border-b border-[#64748b] bg-white">
                 <td
-                  colSpan={15}
+                  colSpan={isSuperAdmin ? 16 : 15}
                   className="px-4 py-8 text-center text-[12px] text-[#64748b]"
                 >
                   No hallmarking bill entries found for the selected filters.
@@ -619,7 +681,7 @@ export function HallmarkingBillRegisterModule() {
               displayedRows.map((row, idx) => (
                 <tr
                   key={row.id}
-                  className={`border-b border-[#cbd5e1] transition-colors ${
+                  className={`group border-b border-[#cbd5e1] transition-colors ${
                     row.cancelled
                       ? "bg-[#fef2f2]/65 hover:bg-[#fee2e2]/65"
                       : "bg-white hover:bg-[#fefce8]"
@@ -667,7 +729,11 @@ export function HallmarkingBillRegisterModule() {
                   <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] text-[#475569]">
                     {row.user}
                   </td>
-                  <td className="px-2 py-1 text-center text-[11px]">
+                  <td
+                    className={`px-2 py-1 text-center text-[11px] ${
+                      isSuperAdmin ? "border-r border-[#cbd5e1]" : ""
+                    }`}
+                  >
                     <span
                       className={`inline-flex rounded border px-1.5 py-0.5 font-medium ${
                         row.cancelled
@@ -678,6 +744,26 @@ export function HallmarkingBillRegisterModule() {
                       {row.cancelled ? "Yes" : "No"}
                     </span>
                   </td>
+                  {isSuperAdmin && (
+                    <td
+                      className={`sticky right-0 z-10 border-l border-[#cbd5e1] px-2 py-1 text-center shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.12)] print:hidden ${
+                        row.cancelled
+                          ? "bg-[#fef2f2] group-hover:bg-[#fee2e2]"
+                          : "bg-white group-hover:bg-[#fefce8]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-center gap-1">
+                        <EditActionButton
+                          onClick={() => handleEditBill(row)}
+                          label={`Edit bill ${row.billNo || row.licenseeName}`}
+                        />
+                        <DeleteActionButton
+                          onClick={() => setDeleteTarget(row)}
+                          label={`Delete bill ${row.billNo || row.licenseeName}`}
+                        />
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))
             )}
@@ -777,6 +863,17 @@ export function HallmarkingBillRegisterModule() {
           </div>
         </div>
       </div>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Delete Hallmarking Bill"
+        description={`Are you sure you want to delete Hallmarking Bill "${
+          deleteTarget?.billNo || deleteTarget?.licenseeName || ""
+        }"? This action cannot be undone.`}
+        isDeleting={isDeleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }
