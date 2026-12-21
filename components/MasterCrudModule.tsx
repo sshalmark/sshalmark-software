@@ -32,7 +32,6 @@ import {
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { getPageMetaByPath } from "@/lib/navigation";
 import { useAuth } from "@/components/AuthProvider";
-import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { useToast } from "@/components/ToastProvider";
 
@@ -152,8 +151,7 @@ export function MasterCrudModule({
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  const [lookupOpen, setLookupOpen] = useState(false);
-  const [lookupFilter, setLookupFilter] = useState("");
+  const [listFilter, setListFilter] = useState("");
 
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
@@ -215,7 +213,6 @@ export function MasterCrudModule({
 
   const handleAddMode = () => {
     resetForm();
-    setLookupOpen(false);
     firstInputRef.current?.focus();
   };
 
@@ -230,7 +227,6 @@ export function MasterCrudModule({
         fields.map((f) => [f.key, record.values[f.key] ?? f.defaultValue ?? ""])
       )
     );
-    setLookupOpen(false);
     toast.info(
       `Editing ${record.values[fields[0]?.key ?? ""] || entitySingular}.`
     );
@@ -423,13 +419,13 @@ export function MasterCrudModule({
     void navigateToPage(prevPage, cursor);
   };
 
-  const filteredModalItems = useMemo(() => {
-    const term = lookupFilter.trim().toLowerCase();
+  const filteredItems = useMemo(() => {
+    const term = listFilter.trim().toLowerCase();
     if (!term) return items;
     return items.filter((row) =>
       fields.some((f) => (row.values[f.key] ?? "").toLowerCase().includes(term))
     );
-  }, [fields, items, lookupFilter]);
+  }, [fields, items, listFilter]);
 
   const totalItems = totalCount ?? items.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -454,7 +450,7 @@ export function MasterCrudModule({
             {titleBarLabel}
           </span>
           <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
-            Total: {totalCount === null ? "..." : totalCount}
+            Total {entityPlural}: {totalCount === null ? "..." : totalCount}
           </span>
           {editingId ? (
             <span className="rounded border border-[#fef08a]/60 bg-[#fef08a]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#fef9c3]">
@@ -469,42 +465,13 @@ export function MasterCrudModule({
             disabled={isSaving}
             onClick={handleAddMode}
             className={`inline-flex h-6.5 cursor-pointer items-center rounded border px-3 text-[11.5px] font-medium transition-colors ${
-              !editingId && !lookupOpen
+              !editingId
                 ? "border-[#7dd3fc] bg-white text-[#1e293b] shadow-2xs"
                 : "border-white/30 bg-white/15 text-white hover:bg-white/25"
             }`}
           >
             Add
           </button>
-          {isSuperAdmin ? (
-            <>
-              <button
-                type="button"
-                disabled={isSaving}
-                onClick={() => setLookupOpen(true)}
-                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-              >
-                Modify
-              </button>
-              <button
-                type="button"
-                disabled={isSaving}
-                onClick={() => {
-                  if (editingId) {
-                    const current = items.find((r) => r.id === editingId);
-                    if (current) {
-                      setDeleteTarget(current);
-                      return;
-                    }
-                  }
-                  setLookupOpen(true);
-                }}
-                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
-              >
-                Delete
-              </button>
-            </>
-          ) : null}
           <Link
             href="/"
             className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
@@ -514,100 +481,95 @@ export function MasterCrudModule({
         </div>
       </div>
 
-      {/* Centered Single-Viewport Card */}
-      <div className="flex flex-1 items-center justify-center overflow-y-auto p-4 lg:overflow-hidden">
-        <form
-          onSubmit={handleSave}
-          onKeyDown={handleFormKeyDown}
-          className="w-full max-w-[440px] border border-[#71717a] bg-white shadow-xs"
-        >
-          <div className="space-y-4 px-6 py-7">
-            {fields.map((field, idx) => (
-              <div
-                key={field.key}
-                className="grid grid-cols-[105px_1fr] items-center gap-3"
-              >
-                <label
-                  htmlFor={`field-${field.key}`}
-                  className="text-[12px] font-normal text-[#18181b]"
-                >
-                  {field.label}
-                </label>
-                <input
-                  ref={idx === 0 ? firstInputRef : undefined}
-                  id={`field-${field.key}`}
-                  type="text"
-                  maxLength={field.maxLength ?? 120}
-                  value={formValues[field.key] ?? ""}
-                  onChange={(e) => handleInputChange(field.key, e.target.value)}
-                  disabled={isSaving}
-                  className="h-7 w-full border border-[#71717a] bg-white px-2.5 text-[12px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
-                />
+      {/* Single-Viewport Two-Column Workspace: Left Form + Right Paginated List */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-3.5 lg:overflow-hidden">
+        <div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 lg:grid lg:grid-cols-[400px_minmax(0,1fr)]">
+          {/* Left: Add / Edit Form */}
+          <div className="flex shrink-0 flex-col justify-start">
+            <form
+              onSubmit={handleSave}
+              onKeyDown={handleFormKeyDown}
+              className="w-full border border-[#71717a] bg-white shadow-xs"
+            >
+              <div className="border-b border-[#d4d4d8] bg-[#fafafa] px-4 py-2 text-[12px] font-medium text-[#18181b]">
+                {editingId ? `Modify ${entitySingular}` : `Add New ${entitySingular}`}
               </div>
-            ))}
+
+              <div className="space-y-4 px-5 py-6">
+                {fields.map((field, idx) => (
+                  <div
+                    key={field.key}
+                    className="grid grid-cols-[100px_1fr] items-center gap-3"
+                  >
+                    <label
+                      htmlFor={`field-${field.key}`}
+                      className="text-[12px] font-normal text-[#18181b]"
+                    >
+                      {field.label}
+                    </label>
+                    <input
+                      ref={idx === 0 ? firstInputRef : undefined}
+                      id={`field-${field.key}`}
+                      type="text"
+                      maxLength={field.maxLength ?? 120}
+                      placeholder={field.placeholder}
+                      value={formValues[field.key] ?? ""}
+                      onChange={(e) => handleInputChange(field.key, e.target.value)}
+                      disabled={isSaving}
+                      className="h-7.5 w-full border border-[#71717a] bg-white px-2.5 text-[12px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Sky-Blue Footer Bar */}
+              <div className="flex items-center justify-end gap-2 border-t border-[#71717a] bg-[#8fd3f4] px-4 py-2.5">
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isSaving ? "Saving..." : editingId ? "Update" : "Save"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  disabled={isSaving}
+                  className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
           </div>
 
-          {/* Sky-Blue Footer Bar */}
-          <div className="flex items-center justify-end gap-2 border-t border-[#71717a] bg-[#8fd3f4] px-4 py-2.5">
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isSaving ? "Saving..." : editingId ? "Update" : "Save"}
-            </button>
-            <button
-              type="button"
-              onClick={handleCancelEdit}
-              disabled={isSaving}
-              className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center border border-[#71717a] bg-[#e4e4e7] px-4 text-[12px] font-medium text-[#18181b] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
-
-      {/* Modify / Delete Paginated Modal (limit 24 + count) */}
-      {lookupOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${entityPlural} Directory`}
-        >
-          <div className="flex max-h-[85vh] w-full max-w-[780px] flex-col border border-[#52525b] bg-white shadow-xl">
-            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
-              <div className="flex items-center gap-2.5">
-                <span className="text-[12.5px] font-medium uppercase">
-                  {entityPlural} List — Modify / Delete
+          {/* Right: Live Paginated Directory (limit 24 + Firestore Count) */}
+          <div className="flex min-h-[340px] min-w-0 flex-1 flex-col border border-[#71717a] bg-white shadow-xs lg:min-h-0">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d4d4d8] bg-[#fafafa] px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[12px] font-medium text-[#18181b]">
+                  {entityPlural} List
                 </span>
-                <span className="rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px]">
-                  Total: {totalCount === null ? "..." : totalCount} · Latest{" "}
+                <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[10.5px] font-medium text-[#047857]">
+                  Total: {totalCount === null ? "..." : totalCount}
+                </span>
+                <span className="rounded border border-[#e4e4e7] bg-white px-2 py-0.5 text-[10.5px] text-[#52525b]">
                   {PAGE_SIZE}/page
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setLookupOpen(false)}
-                aria-label={`Close ${entityPlural.toLowerCase()} list`}
-                className="inline-flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
-              >
-                <CloseIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e4e7] bg-[#fafafa] px-3.5 py-2">
-              <input
-                type="text"
-                value={lookupFilter}
-                onChange={(e) => setLookupFilter(e.target.value)}
-                placeholder={`Filter current page of ${entityPlural.toLowerCase()}...`}
-                className="h-7 w-full max-w-[300px] rounded border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
-              />
-              <span className="text-[11px] text-[#52525b]">
-                Showing {rangeStart}-{rangeEnd} of {totalItems}
-              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={listFilter}
+                  onChange={(e) => setListFilter(e.target.value)}
+                  placeholder={`Filter current page of ${entityPlural.toLowerCase()}...`}
+                  className="h-7 w-48 rounded border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] sm:w-56"
+                />
+                <span className="hidden text-[11px] text-[#52525b] sm:inline">
+                  {rangeStart}-{rangeEnd} of {totalItems}
+                </span>
+              </div>
             </div>
 
             {fetchError ? (
@@ -616,76 +578,90 @@ export function MasterCrudModule({
               </div>
             ) : null}
 
-            <div className="flex-1 overflow-auto bg-[#e5e7eb]">
-              <table className="w-full min-w-[480px] border-collapse bg-white text-left">
-                <thead className="sticky top-0 z-10 bg-[#89c9e8] text-[11px] font-medium text-[#0f172a]">
+            <div className="min-h-0 flex-1 overflow-auto bg-[#e5e7eb]">
+              <table className="w-full min-w-[420px] border-collapse bg-white text-left">
+                <thead className="sticky top-0 z-10 bg-[#89c9e8] text-[11.5px] font-medium text-[#0f172a]">
                   <tr>
                     <th className="w-12 border-r border-b border-[#64748b] px-2 py-1.5 text-center">
                       SNo
                     </th>
-                    {fields.map((field) => (
+                    {fields.map((field, fIdx) => (
                       <th
                         key={field.key}
-                        className="border-r border-b border-[#64748b] px-2.5 py-1.5"
+                        className={`border-b border-[#64748b] px-2.5 py-1.5 ${
+                          isSuperAdmin || fIdx < fields.length - 1
+                            ? "border-r"
+                            : ""
+                        }`}
                       >
                         {field.label}
                       </th>
                     ))}
-                    <th className="w-24 border-b border-[#64748b] px-2 py-1.5 text-center">
-                      Actions
-                    </th>
+                    {isSuperAdmin && (
+                      <th className="w-24 border-b border-[#64748b] px-2 py-1.5 text-center">
+                        Action
+                      </th>
+                    )}
                   </tr>
                 </thead>
-                <tbody className="text-[11.5px] text-[#18181b]">
+                <tbody className="text-[12px] text-[#18181b]">
                   {isLoading ? (
                     <tr>
                       <td
-                        colSpan={fields.length + 2}
+                        colSpan={isSuperAdmin ? fields.length + 2 : fields.length + 1}
                         className="py-10 text-center text-[#6b7280]"
                       >
                         Loading {entityPlural.toLowerCase()}...
                       </td>
                     </tr>
-                  ) : filteredModalItems.length === 0 ? (
+                  ) : filteredItems.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={fields.length + 2}
+                        colSpan={isSuperAdmin ? fields.length + 2 : fields.length + 1}
                         className="py-10 text-center text-[#6b7280]"
                       >
                         No {entityPlural.toLowerCase()} found.
                       </td>
                     </tr>
                   ) : (
-                    filteredModalItems.map((row, idx) => (
+                    filteredItems.map((row, idx) => (
                       <tr
                         key={row.id}
-                        className="border-b border-[#e4e4e7] hover:bg-[#fefce8]"
+                        className={`border-b border-[#e4e4e7] transition-colors ${
+                          editingId === row.id
+                            ? "bg-[#e0f2fe]"
+                            : "bg-white hover:bg-[#fefce8]"
+                        }`}
                       >
-                        <td className="border-r border-[#e4e4e7] px-2 py-1 text-center text-[#52525b]">
+                        <td className="border-r border-[#e4e4e7] px-2 py-1.5 text-center text-[11.5px] text-[#52525b]">
                           {startSerial + idx + 1}
                         </td>
                         {fields.map((field, fIdx) => (
                           <td
                             key={field.key}
-                            className={`border-r border-[#e4e4e7] px-2.5 py-1 ${
-                              fIdx === 0 ? "font-medium" : "tabular-nums"
-                            }`}
+                            className={`border-[#e4e4e7] px-2.5 py-1.5 ${
+                              isSuperAdmin || fIdx < fields.length - 1
+                                ? "border-r"
+                                : ""
+                            } ${fIdx === 0 ? "font-medium" : "tabular-nums"}`}
                           >
                             {row.values[field.key] || "—"}
                           </td>
                         ))}
-                        <td className="px-2 py-1">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <EditActionButton
-                              label={`Edit ${row.values[fields[0]?.key ?? ""] || entitySingular}`}
-                              onClick={() => handleStartEdit(row)}
-                            />
-                            <DeleteActionButton
-                              label={`Delete ${row.values[fields[0]?.key ?? ""] || entitySingular}`}
-                              onClick={() => setDeleteTarget(row)}
-                            />
-                          </div>
-                        </td>
+                        {isSuperAdmin && (
+                          <td className="px-2 py-1">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <EditActionButton
+                                label={`Edit ${row.values[fields[0]?.key ?? ""] || entitySingular}`}
+                                onClick={() => handleStartEdit(row)}
+                              />
+                              <DeleteActionButton
+                                label={`Delete ${row.values[fields[0]?.key ?? ""] || entitySingular}`}
+                                onClick={() => setDeleteTarget(row)}
+                              />
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -695,7 +671,7 @@ export function MasterCrudModule({
 
             <div className="flex shrink-0 items-center justify-between border-t border-[#d4d4d8] bg-[#fafafa] px-3.5 py-2 text-[11.5px]">
               <span className="text-[#52525b]">
-                Page {pageIndex + 1} of {totalPages}
+                Page {pageIndex + 1} of {totalPages} · {totalItems} total
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -718,7 +694,7 @@ export function MasterCrudModule({
             </div>
           </div>
         </div>
-      ) : null}
+      </div>
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
