@@ -206,7 +206,7 @@ export function CashBillModule() {
   const [searchFromDate, setSearchFromDate] = useState("");
   const [searchToDate, setSearchToDate] = useState("");
   const [statusFilter, setStatusFilter] = useState<
-    "ALL" | "PENDING" | "DELIVERY" | "CASH" | "CREDIT"
+    "ALL" | "CASH" | "CREDIT" | "DELIVERY"
   >("ALL");
   const [searchCustomerId, setSearchCustomerId] = useState("");
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
@@ -929,10 +929,9 @@ export function CashBillModule() {
   const displayedBills = useMemo(() => {
     return todayBills.filter((row) => {
       if (searchCustomerId && row.customerId !== searchCustomerId) return false;
-      if (statusFilter === "PENDING" && row.delivered) return false;
-      if (statusFilter === "DELIVERY" && !row.delivered) return false;
       if (statusFilter === "CASH" && row.paymentType !== "Cash") return false;
       if (statusFilter === "CREDIT" && row.paymentType !== "Credit") return false;
+      if (statusFilter === "DELIVERY" && !row.delivered) return false;
       return true;
     });
   }, [searchCustomerId, statusFilter, todayBills]);
@@ -1724,20 +1723,16 @@ export function CashBillModule() {
                       value={statusFilter}
                       onChange={(v) =>
                         setStatusFilter(
-                          v === "PENDING" ||
-                            v === "DELIVERY" ||
-                            v === "CASH" ||
-                            v === "CREDIT"
+                          v === "CASH" || v === "CREDIT" || v === "DELIVERY"
                             ? v
                             : "ALL"
                         )
                       }
                       options={[
-                        { value: "ALL", label: "ALL" },
-                        { value: "PENDING", label: "PENDING" },
-                        { value: "DELIVERY", label: "DELIVERY" },
-                        { value: "CASH", label: "CASH" },
-                        { value: "CREDIT", label: "CREDIT" },
+                        { value: "ALL", label: "All" },
+                        { value: "CASH", label: "Cash" },
+                        { value: "CREDIT", label: "Credit" },
+                        { value: "DELIVERY", label: "Delivery" },
                       ]}
                       compact
                       advanceOnEnterSelect={false}
