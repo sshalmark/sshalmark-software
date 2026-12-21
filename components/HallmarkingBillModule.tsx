@@ -9,15 +9,23 @@ import {
 } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   collection,
+  doc,
   limit,
   orderBy,
   query,
   Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { serverAddDoc, serverGetCount, serverGetDocs } from "@/lib/firestoreServer";
+import {
+  serverAddDoc,
+  serverGetCount,
+  serverGetDoc,
+  serverGetDocs,
+  serverUpdateDoc,
+} from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { amountToIndianWords } from "@/lib/numberToWords";
 import {
@@ -30,6 +38,7 @@ import {
   type AllBusinessSettings,
   type HallmarkBillModuleSettings,
 } from "@/lib/settings";
+import { useAuth } from "@/components/AuthProvider";
 import { DeleteActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -96,8 +105,38 @@ const INITIAL_SETTINGS: AllBusinessSettings = {
   hasSavedGst: false,
 };
 
+const MIN_HALLMARK_BILL_SEQ = 433;
+
 function formatBillNo(seq: number): string {
   return `HB-${String(seq).padStart(4, "0")}`;
+}
+
+async function resolveNextHallmarkingBillSequence(
+  metricLabel: string
+): Promise<number> {
+  const latestBillSnap = await serverGetDocs(
+    query(
+      collection(db, "hallmarkingBills"),
+      orderBy("billSequence", "desc"),
+      limit(1)
+    ),
+    metricLabel
+  );
+
+  const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
+  let nextSeq = MIN_HALLMARK_BILL_SEQ;
+  if (!latestBillSnap.empty) {
+    if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
+      nextSeq = latestSeqRaw + 1;
+    } else {
+      const countSnap = await serverGetCount(
+        collection(db, "hallmarkingBills"),
+        `${metricLabel}:countFallback`
+      );
+      nextSeq = countSnap.data().count + 1;
+    }
+  }
+  return Math.max(MIN_HALLMARK_BILL_SEQ, nextSeq);
 }
 
 function roundTwo(n: number): number {
@@ -114,6 +153,8 @@ function getTodayIso(): string {
 
 export function HallmarkingBillModule() {
   const toast = useToast();
+  const router = useRouter();
+  const { isSuperAdmin, isLoading: isAuthLoading } = useAuth();
 
   // Reference data
   const [cities, setCities] = useState<string[]>([]);
@@ -141,9 +182,12 @@ export function HallmarkingBillModule() {
     "Local"
   );
 
-  // 2. Invoice Details
-  const [billSequence, setBillSequence] = useState(1);
+  // 2. Invoice Details (starts at 433 and increments sequentially)
+  const [billSequence, setBillSequence] = useState(MIN_HALLMARK_BILL_SEQ);
   const [billDate, setBillDate] = useState("");
+  const [editingBillId, setEditingBillId] = useState<string | null>(null);
+  const [editingBillNo, setEditingBillNo] = useState("");
+  const [cancelled, setCancelled] = useState(false);
 
   // 3. Product / Item Entry & 4. Product Details Grid
   const [itemDraft, setItemDraft] = useState<ItemDraft>(INITIAL_ITEM_DRAFT);
@@ -170,6 +214,8 @@ export function HallmarkingBillModule() {
   const itemEntrySectionRef = useRef<HTMLDivElement>(null);
   const pendingFocusFirstRef = useRef(false);
   const isSubmittingRef = useRef(false);
+  const loadedEditIdRef = useRef<string | null>(null);
+  const returnToRegisterAfterPrintRef = useRef(false);
 
   useEffect(() => {
     firstFieldRef.current?.focus();
@@ -195,24 +241,17 @@ export function HallmarkingBillModule() {
       ),
       fetchBusinessSettings(),
       fetchModuleSettings(),
-      serverGetDocs(
-        query(
-          collection(db, "hallmarkingBills"),
-          orderBy("createdAt", "desc"),
-          limit(1)
-        ),
-        "hallmarkingBills:latestSeq"
-      ),
+      resolveNextHallmarkingBillSequence("hallmarkingBills:latestSeq"),
     ])
       .then(
-        async ([
+        ([
           citiesSnap,
           statesSnap,
           customersSnap,
           productsSnap,
           bizSettings,
           modSettings,
-          latestBillSnap,
+          resolvedNextSeq,
         ]) => {
           if (!active) return;
 
@@ -284,21 +323,7 @@ export function HallmarkingBillModule() {
             };
           });
 
-          const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
-          let nextSeq = 1;
-          if (!latestBillSnap.empty) {
-            if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
-              nextSeq = latestSeqRaw + 1;
-            } else {
-              const countSnap = await serverGetCount(
-                collection(db, "hallmarkingBills"),
-                "hallmarkingBills:countFallback"
-              );
-              nextSeq = countSnap.data().count + 1;
-            }
-          }
-          if (!active) return;
-          setBillSequence(nextSeq);
+          setBillSequence(resolvedNextSeq);
           setBillDate((prev) => prev || getTodayIso());
           setIsLoading(false);
         }
@@ -318,6 +343,112 @@ export function HallmarkingBillModule() {
       active = false;
     };
   }, [toast]);
+
+  // Load existing Hallmarking Bill when opened from Register with ?editId=<id> (Super Admin only)
+  useEffect(() => {
+    if (isLoading || isAuthLoading || typeof window === "undefined") return;
+    const editIdParam =
+      new URLSearchParams(window.location.search).get("editId")?.trim() ?? "";
+    if (!editIdParam || loadedEditIdRef.current === editIdParam) return;
+
+    if (!isSuperAdmin) {
+      loadedEditIdRef.current = editIdParam;
+      toast.error("Only Super Admin can edit Hallmarking Bills.");
+      router.replace("/views/hallmarking-bill-reg");
+      return;
+    }
+
+    loadedEditIdRef.current = editIdParam;
+    let active = true;
+
+    serverGetDoc(
+      doc(db, "hallmarkingBills", editIdParam),
+      "hallmarkingBills:editLoad"
+    )
+      .then((snap) => {
+        if (!active) return;
+        if (!snap.exists()) {
+          toast.error("Hallmarking Bill record not found.");
+          router.replace("/views/hallmarking-bill-reg");
+          return;
+        }
+        const d = snap.data();
+        const rawItems = Array.isArray(d.items)
+          ? (d.items as Array<Partial<HallmarkingBillItem>>)
+          : [];
+        const loadedItems: HallmarkingBillItem[] = rawItems.map((it, idx) => ({
+          id:
+            typeof it.id === "string" && it.id
+              ? it.id
+              : `loaded-${idx}-${Date.now()}`,
+          productId: String(it.productId ?? ""),
+          productName: String(it.productName ?? ""),
+          requestNo: String(it.requestNo ?? ""),
+          recWeight: Number(it.recWeight ?? 0),
+          recPieces: Number(it.recPieces ?? 0),
+          rejectedPcs: Number(it.rejectedPcs ?? 0),
+          rate: Number(it.rate ?? 0),
+          amount: Number(it.amount ?? 0),
+          hsnCode: String(it.hsnCode ?? ""),
+          c2: Boolean(it.c2),
+        }));
+
+        const seqNum =
+          typeof d.billSequence === "number" && Number.isFinite(d.billSequence)
+            ? d.billSequence
+            : MIN_HALLMARK_BILL_SEQ;
+
+        setEditingBillId(snap.id);
+        setEditingBillNo(String(d.billNo ?? formatBillNo(seqNum)));
+        setBillSequence(seqNum);
+        setBillDate(String(d.billDate ?? getTodayIso()));
+        setSelectedCity(String(d.city ?? ""));
+        setSelectedPartyId(String(d.partyId ?? ""));
+        setPartyName(String(d.partyName ?? ""));
+        setAddress(String(d.address ?? ""));
+        setBisLicensee(String(d.bisLicensee ?? ""));
+        setMobileNo(String(d.mobileNo ?? ""));
+        setStateName(String(d.state ?? ""));
+        setGstin(String(d.gstin ?? ""));
+        setPartyCode(String(d.partyCode ?? ""));
+        setStationType(
+          d.stationType === "Out Station" ? "Out Station" : "Local"
+        );
+        setBillItems(loadedItems);
+        setGstEnabled(
+          typeof d.gstEnabled === "boolean" ? d.gstEnabled : true
+        );
+        setCustomInWords(
+          typeof d.inWords === "string" && d.inWords.trim()
+            ? d.inWords
+            : null
+        );
+        setNarration(String(d.narration ?? ""));
+        setPrintOption(
+          d.printOption === "without_ref_pcs"
+            ? "without_ref_pcs"
+            : "with_ref_pcs"
+        );
+        setPrintPdf(Boolean(d.printPdf));
+        setCancelled(Boolean(d.cancelled));
+
+        toast.info(
+          `Editing Tax Invoice ${String(d.billNo ?? formatBillNo(seqNum))}.`
+        );
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Failed to load Hallmarking Bill for editing."
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isAuthLoading, isLoading, isSuperAdmin, router, toast]);
 
   useEffect(() => {
     if (!isSaving && pendingFocusFirstRef.current && !printInvoice) {
@@ -534,6 +665,9 @@ export function HallmarkingBillModule() {
   const effectiveInWords = customInWords ?? summary.autoInWords;
 
   const resetBillForm = (nextSeq: number) => {
+    setEditingBillId(null);
+    setEditingBillNo("");
+    setCancelled(false);
     setSelectedCity("");
     setSelectedPartyId("");
     setPartyName("");
@@ -544,7 +678,7 @@ export function HallmarkingBillModule() {
     setGstin("");
     setPartyCode("");
     setStationType("Local");
-    setBillSequence(nextSeq);
+    setBillSequence(Math.max(MIN_HALLMARK_BILL_SEQ, nextSeq));
     setBillDate(getTodayIso());
     setItemDraft({
       ...INITIAL_ITEM_DRAFT,
@@ -560,6 +694,10 @@ export function HallmarkingBillModule() {
 
   const handleSaveBill = async (shouldPrint: boolean) => {
     if (isSubmittingRef.current) return;
+    if (editingBillId && !isSuperAdmin) {
+      toast.error("Only Super Admin can update Hallmarking Bills.");
+      return;
+    }
     if (!partyName.trim()) {
       toast.error("Please select a Party Name.");
       return;
@@ -581,7 +719,10 @@ export function HallmarkingBillModule() {
       stateCodeMap[settings.info.state.trim().toLowerCase()] ||
       "";
 
-    const currentBillNo = formatBillNo(billSequence);
+    const currentBillNo =
+      editingBillId && editingBillNo.trim()
+        ? editingBillNo.trim()
+        : formatBillNo(billSequence);
     const printable: PrintableHallmarkingBill = {
       billNo: currentBillNo,
       billDate,
@@ -618,31 +759,61 @@ export function HallmarkingBillModule() {
     isSubmittingRef.current = true;
     setIsSaving(true);
     try {
-      await serverAddDoc(
-        collection(db, "hallmarkingBills"),
-        {
-          ...printable,
-          billSequence,
-          partyId: selectedPartyId,
-          bankDetails: settings.bank,
-          businessInfo: settings.info,
-          businessGstNumber: settings.gst.gstNumber,
-          createdAt: Timestamp.now(),
-        },
-        "hallmarkingBills:create"
-      );
+      if (editingBillId) {
+        await serverUpdateDoc(
+          doc(db, "hallmarkingBills", editingBillId),
+          {
+            ...printable,
+            billSequence,
+            partyId: selectedPartyId,
+            cancelled,
+            bankDetails: settings.bank,
+            businessInfo: settings.info,
+            businessGstNumber: settings.gst.gstNumber,
+            updatedAt: Timestamp.now(),
+          },
+          "hallmarkingBills:update"
+        );
 
-      const nextSeq = billSequence + 1;
-      resetBillForm(nextSeq);
-      toast.success(`Hallmarking Bill ${currentBillNo} saved.`);
+        toast.success(`Hallmarking Bill ${currentBillNo} updated.`);
 
-      if (shouldPrint) {
-        setPrintInvoice(printable);
-        setTimeout(() => {
-          window.print();
-        }, 120);
+        if (shouldPrint) {
+          returnToRegisterAfterPrintRef.current = true;
+          setPrintInvoice(printable);
+          setTimeout(() => {
+            window.print();
+          }, 120);
+        } else {
+          router.push("/views/hallmarking-bill-reg");
+        }
       } else {
-        pendingFocusFirstRef.current = true;
+        await serverAddDoc(
+          collection(db, "hallmarkingBills"),
+          {
+            ...printable,
+            billSequence,
+            partyId: selectedPartyId,
+            cancelled: false,
+            bankDetails: settings.bank,
+            businessInfo: settings.info,
+            businessGstNumber: settings.gst.gstNumber,
+            createdAt: Timestamp.now(),
+          },
+          "hallmarkingBills:create"
+        );
+
+        const nextSeq = Math.max(MIN_HALLMARK_BILL_SEQ, billSequence + 1);
+        resetBillForm(nextSeq);
+        toast.success(`Hallmarking Bill ${currentBillNo} saved.`);
+
+        if (shouldPrint) {
+          setPrintInvoice(printable);
+          setTimeout(() => {
+            window.print();
+          }, 120);
+        } else {
+          pendingFocusFirstRef.current = true;
+        }
       }
     } catch (err) {
       toast.error(
@@ -689,58 +860,15 @@ export function HallmarkingBillModule() {
   const handleRefreshInvoice = async () => {
     setIsRefreshing(true);
     try {
-      const [latestBillSnap, bizSettings, modSettings] = await Promise.all([
-        serverGetDocs(
-          query(
-            collection(db, "hallmarkingBills"),
-            orderBy("createdAt", "desc"),
-            limit(1)
-          ),
-          "hallmarkingBills:refreshSeq"
-        ),
+      const [nextSeq, bizSettings, modSettings] = await Promise.all([
+        resolveNextHallmarkingBillSequence("hallmarkingBills:refreshSeq"),
         fetchBusinessSettings(),
         fetchModuleSettings(),
       ]);
 
       setSettings(bizSettings);
       setModuleRates(modSettings.hallmarkBill);
-
-      const latestSeqRaw = latestBillSnap.docs[0]?.data()?.billSequence;
-      let nextSeq = 1;
-      if (!latestBillSnap.empty) {
-        if (typeof latestSeqRaw === "number" && Number.isFinite(latestSeqRaw)) {
-          nextSeq = latestSeqRaw + 1;
-        } else {
-          const countSnap = await serverGetCount(
-            collection(db, "hallmarkingBills"),
-            "hallmarkingBills:countRefresh"
-          );
-          nextSeq = countSnap.data().count + 1;
-        }
-      }
-
-      setSelectedCity("");
-      setSelectedPartyId("");
-      setPartyName("");
-      setAddress("");
-      setBisLicensee("");
-      setMobileNo("");
-      setStateName("");
-      setGstin("");
-      setPartyCode("");
-      setStationType("Local");
-      setBillSequence(nextSeq);
-      setBillDate(getTodayIso());
-      setItemDraft({
-        ...INITIAL_ITEM_DRAFT,
-        rate: modSettings.hallmarkBill.rate.toFixed(2),
-      });
-      setBillItems([]);
-      setGstEnabled(true);
-      setCustomInWords(null);
-      setNarration("");
-      setPrintOption("with_ref_pcs");
-      setPrintPdf(false);
+      resetBillForm(nextSeq);
 
       toast.info(`Invoice refreshed — Bill No: ${formatBillNo(nextSeq)}`);
       requestAnimationFrame(() => firstFieldRef.current?.focus());
@@ -753,7 +881,10 @@ export function HallmarkingBillModule() {
     }
   };
 
-  const billNoDisplay = formatBillNo(billSequence);
+  const billNoDisplay =
+    editingBillId && editingBillNo.trim()
+      ? editingBillNo.trim()
+      : formatBillNo(billSequence);
 
   return (
     <>
@@ -769,7 +900,9 @@ export function HallmarkingBillModule() {
         <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="text-[13px] font-medium tracking-[0.03em] uppercase">
-              TAX INVOICE
+              {editingBillId
+                ? `EDIT TAX INVOICE · ${billNoDisplay}`
+                : "TAX INVOICE"}
             </span>
             <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
               Hallmarking Bill
@@ -777,14 +910,23 @@ export function HallmarkingBillModule() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              disabled={isRefreshing || isSaving}
-              onClick={() => void handleRefreshInvoice()}
-              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-2.5 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#fff7ed] disabled:opacity-60"
-            >
-              {isRefreshing ? "Refreshing..." : "Refresh Invoice"}
-            </button>
+            {editingBillId ? (
+              <Link
+                href="/views/hallmarking-bill-reg"
+                className="inline-flex h-6.5 items-center rounded border border-[#f5d0a9] bg-white px-2.5 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#fff7ed]"
+              >
+                Cancel Edit
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled={isRefreshing || isSaving}
+                onClick={() => void handleRefreshInvoice()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#f5d0a9] bg-white px-2.5 text-[11.5px] font-medium text-[#1e293b] shadow-2xs transition-colors hover:bg-[#fff7ed] disabled:opacity-60"
+              >
+                {isRefreshing ? "Refreshing..." : "Refresh Invoice"}
+              </button>
+            )}
             <Link
               href="/views/hallmarking-bill-reg"
               className="hidden h-6.5 items-center rounded border border-white/30 bg-white/15 px-2.5 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25 sm:inline-flex"
@@ -1613,13 +1755,26 @@ export function HallmarkingBillModule() {
                 <span>3 PDF</span>
               </label>
 
+              {editingBillId && (
+                <label className="flex cursor-pointer items-center gap-1 font-medium text-[#991b1b]">
+                  <input
+                    type="checkbox"
+                    checked={cancelled}
+                    onChange={(e) => setCancelled(e.target.checked)}
+                    disabled={isSaving}
+                    className="h-3.5 w-3.5 accent-[#991b1b]"
+                  />
+                  <span>Cancelled</span>
+                </label>
+              )}
+
               <div className="flex items-center gap-1.5 pl-1">
                 <button
                   type="submit"
                   disabled={isSaving}
                   className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#94a3b8] bg-[#f8fafc] px-5 text-[12.5px] font-medium text-[#171717] shadow-2xs transition-colors hover:bg-white disabled:opacity-60"
                 >
-                  {isSaving ? "Saving..." : "Save"}
+                  {isSaving ? "Saving..." : editingBillId ? "Update" : "Save"}
                 </button>
                 <button
                   type="button"
@@ -1627,7 +1782,11 @@ export function HallmarkingBillModule() {
                   onClick={() => void handleSaveBill(true)}
                   className="inline-flex h-8 cursor-pointer items-center justify-center rounded border border-[#14904a] bg-[#18a957] px-5 text-[12.5px] font-medium text-white shadow-2xs transition-colors hover:bg-[#14904a] disabled:opacity-60"
                 >
-                  {isSaving ? "Saving..." : "Save & Print"}
+                  {isSaving
+                    ? "Saving..."
+                    : editingBillId
+                      ? "Update & Print"
+                      : "Save & Print"}
                 </button>
               </div>
             </div>
@@ -1653,6 +1812,11 @@ export function HallmarkingBillModule() {
         settings={settings}
         onClose={() => {
           setPrintInvoice(null);
+          if (returnToRegisterAfterPrintRef.current) {
+            returnToRegisterAfterPrintRef.current = false;
+            router.push("/views/hallmarking-bill-reg");
+            return;
+          }
           requestAnimationFrame(() => firstFieldRef.current?.focus());
         }}
       />
