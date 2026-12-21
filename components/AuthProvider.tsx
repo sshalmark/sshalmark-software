@@ -12,7 +12,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { onAuthStateChanged, signOut } from "firebase/auth";
+import { onAuthStateChanged, signOut, type User } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import type { UserRoleType } from "@/lib/cryptoSession";
 import { useToast } from "@/components/ToastProvider";
@@ -36,7 +36,10 @@ interface AuthContextValue {
   isLoading: boolean;
   isSuperAdmin: boolean;
   canAccessPath: (path: string) => boolean;
-  refreshSession: () => Promise<RefreshSessionResult>;
+  refreshSession: (
+    overrideUser?: User | null,
+    forceRefreshToken?: boolean
+  ) => Promise<RefreshSessionResult>;
   logout: () => Promise<void>;
 }
 
@@ -65,26 +68,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSessionState | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const inFlightSyncRef = useRef<Promise<RefreshSessionResult> | null>(null);
+  const isLoggingOutRef = useRef(false);
+  const syncGenerationRef = useRef(0);
+  const pathnameRef = useRef(pathname);
+
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
 
   const syncWithServer = useCallback(
-    async (forceRefreshToken = false): Promise<RefreshSessionResult> => {
-      if (inFlightSyncRef.current && !forceRefreshToken) {
+    async (
+      forceRefreshToken = false,
+      overrideUser?: User | null
+    ): Promise<RefreshSessionResult> => {
+      if (isLoggingOutRef.current) {
+        return { session: null };
+      }
+
+      if (inFlightSyncRef.current && !overrideUser) {
         return inFlightSyncRef.current;
       }
 
+      const activeGen = ++syncGenerationRef.current;
+
       const promise = (async (): Promise<RefreshSessionResult> => {
-        const currentUser = auth.currentUser;
+        const currentUser = overrideUser ?? auth.currentUser;
         if (!currentUser) {
-          setSession(null);
-          setIsLoading(false);
+          if (syncGenerationRef.current === activeGen) {
+            setSession(null);
+            setIsLoading(false);
+          }
           return { session: null };
         }
 
         try {
           const idToken = await currentUser.getIdToken(forceRefreshToken);
+          if (isLoggingOutRef.current || syncGenerationRef.current !== activeGen) {
+            return { session: null };
+          }
+
           const res = await fetch("/api/auth/session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
             cache: "no-store",
             body: JSON.stringify({ idToken }),
           });
@@ -96,8 +122,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const errMsg =
               errJson.error || "Unable to verify session with server.";
             await signOut(auth).catch(() => undefined);
-            setSession(null);
-            setIsLoading(false);
+            if (syncGenerationRef.current === activeGen) {
+              setSession(null);
+              setIsLoading(false);
+            }
             if (res.status === 403 && errJson.error) {
               toast.error(errJson.error);
             }
@@ -115,19 +143,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               ? data.allowedPaths
               : [],
           };
-          setSession(nextSession);
-          setIsLoading(false);
+          if (!isLoggingOutRef.current && syncGenerationRef.current === activeGen) {
+            setSession(nextSession);
+            setIsLoading(false);
+          }
           return { session: nextSession };
         } catch (err) {
           const message =
             err instanceof Error
               ? err.message
               : "Network error verifying session.";
-          setSession(null);
-          setIsLoading(false);
+          if (syncGenerationRef.current === activeGen) {
+            setSession(null);
+            setIsLoading(false);
+          }
           return { session: null, error: message };
         } finally {
-          inFlightSyncRef.current = null;
+          if (syncGenerationRef.current === activeGen) {
+            inFlightSyncRef.current = null;
+          }
         }
       })();
 
@@ -140,20 +174,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!active) return;
+      if (!active || isLoggingOutRef.current) return;
       if (!firebaseUser) {
-        await fetch("/api/auth/session", {
-          method: "DELETE",
-          cache: "no-store",
-        }).catch(() => undefined);
-        if (!active) return;
+        if (pathnameRef.current !== "/login") {
+          await fetch("/api/auth/session", {
+            method: "DELETE",
+            credentials: "same-origin",
+            cache: "no-store",
+          }).catch(() => undefined);
+        }
+        if (!active || isLoggingOutRef.current) return;
         setSession(null);
         setIsLoading(false);
         return;
       }
 
+      if (inFlightSyncRef.current) {
+        await inFlightSyncRef.current;
+        return;
+      }
+
       setIsLoading(true);
-      await syncWithServer(false);
+      await syncWithServer(false, firebaseUser);
     });
 
     return () => {
@@ -194,12 +236,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    await signOut(auth).catch(() => undefined);
-    await fetch("/api/auth/session", {
-      method: "DELETE",
-      cache: "no-store",
-    }).catch(() => undefined);
+    isLoggingOutRef.current = true;
+    syncGenerationRef.current += 1;
+    inFlightSyncRef.current = null;
+    await Promise.allSettled([
+      signOut(auth),
+      fetch("/api/auth/session", {
+        method: "DELETE",
+        credentials: "same-origin",
+        cache: "no-store",
+      }),
+    ]);
     setSession(null);
+    if (typeof window !== "undefined") {
+      // Full same-origin navigation clears Next.js router/PPR cache cleanly inside installed PWAs
+      window.location.replace("/login");
+      return;
+    }
     router.replace("/login");
   }, [router]);
 
@@ -209,7 +262,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       isSuperAdmin: Boolean(session?.isSuperAdmin),
       canAccessPath,
-      refreshSession: () => syncWithServer(true),
+      refreshSession: (overrideUser?: User | null, forceRefreshToken = false) =>
+        syncWithServer(forceRefreshToken, overrideUser),
       logout,
     }),
     [canAccessPath, isLoading, logout, session, syncWithServer]
