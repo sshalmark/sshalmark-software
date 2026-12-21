@@ -16,9 +16,15 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { serverDeleteDoc, serverGetDocs } from "@/lib/firestoreServer";
+import { serverDeleteDoc, serverGetDoc, serverGetDocs } from "@/lib/firestoreServer";
+import { fetchBusinessSettings, type AllBusinessSettings } from "@/lib/settings";
 import { useAuth } from "@/components/AuthProvider";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
+import {
+  InvoiceA5Sheet,
+  type HallmarkingBillItem,
+  type PrintableHallmarkingBill,
+} from "@/components/HallmarkingBillPrintModal";
 import { PrintIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -142,6 +148,112 @@ function mapDocToRegRow(
   };
 }
 
+function mapBillDocToPrintable(
+  data: DocumentData,
+  settings: AllBusinessSettings
+): PrintableHallmarkingBill {
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const items: HallmarkingBillItem[] = rawItems.map((raw, idx) => {
+    const item = raw as Record<string, unknown>;
+    return {
+      id: String(item.id ?? `item-${idx}`),
+      productId: String(item.productId ?? ""),
+      productName: String(item.productName ?? ""),
+      requestNo: String(item.requestNo ?? ""),
+      recWeight: Number(item.recWeight ?? 0),
+      recPieces: Number(item.recPieces ?? 0),
+      rejectedPcs: Number(item.rejectedPcs ?? 0),
+      rate: Number(item.rate ?? 0),
+      amount: roundTwo(Number(item.amount ?? 0)),
+      hsnCode: String(item.hsnCode ?? ""),
+      c2: Boolean(item.c2),
+    };
+  });
+
+  const itemRecWt = items.reduce((s, r) => s + r.recWeight, 0);
+  const itemRecPcs = items.reduce((s, r) => s + r.recPieces, 0);
+  const itemRejPcs = items.reduce((s, r) => s + r.rejectedPcs, 0);
+  const amountBeforeTax = roundTwo(
+    Number(
+      data.amountBeforeTax ?? items.reduce((s, r) => s + r.amount, 0)
+    )
+  );
+  const cgstAmount = roundTwo(Number(data.cgstAmount ?? 0));
+  const sgstAmount = roundTwo(Number(data.sgstAmount ?? 0));
+  const igstAmount = roundTwo(Number(data.igstAmount ?? 0));
+  const netAmount = roundTwo(
+    Number(
+      data.netAmount ?? amountBeforeTax + cgstAmount + sgstAmount + igstAmount
+    )
+  );
+
+  return {
+    billNo: String(data.billNo ?? "").trim(),
+    billDate: String(data.billDate ?? "").trim(),
+    partyName: String(data.partyName ?? "").trim(),
+    partyCode: String(data.partyCode ?? "").trim(),
+    city: String(data.city ?? "").trim(),
+    state: String(data.state ?? "").trim(),
+    partyStateCode: String(data.partyStateCode ?? "").trim(),
+    businessStateCode:
+      String(data.businessStateCode ?? "").trim() || settings.info.stateCode,
+    address: String(data.address ?? "").trim(),
+    bisLicensee: String(data.bisLicensee ?? "").trim(),
+    mobileNo: String(data.mobileNo ?? "").trim(),
+    gstin: String(data.gstin ?? "").trim().toUpperCase(),
+    stationType: data.stationType === "Out Station" ? "Out Station" : "Local",
+    items,
+    totalRecWeight: roundThree(Number(data.totalRecWeight ?? itemRecWt)),
+    totalRecPieces: Number(data.totalRecPieces ?? itemRecPcs),
+    totalRejectedPcs: Number(data.totalRejectedPcs ?? itemRejPcs),
+    gstEnabled: Boolean(data.gstEnabled),
+    cgstPercent: Number(data.cgstPercent ?? settings.gst.cgstPercent),
+    sgstPercent: Number(data.sgstPercent ?? settings.gst.sgstPercent),
+    igstPercent: Number(data.igstPercent ?? settings.gst.igstPercent),
+    amountBeforeTax,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    netAmount,
+    inWords:
+      String(data.inWords ?? "").trim() ||
+      `Rupees ${Math.round(netAmount)} Only`,
+    narration: String(data.narration ?? "").trim(),
+    printOption:
+      data.printOption === "without_ref_pcs"
+        ? "without_ref_pcs"
+        : "with_ref_pcs",
+    printPdf: Boolean(data.printPdf),
+  };
+}
+
+function preloadLogoImage(url: string): Promise<void> {
+  if (!url || typeof window === "undefined") return Promise.resolve();
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = window.setTimeout(done, 1500);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      done();
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      done();
+    };
+    img.src = url;
+    if (img.complete) {
+      window.clearTimeout(timer);
+      done();
+    }
+  });
+}
+
 async function fetchBillsInRange(
   fromDate: string,
   toDate: string,
@@ -186,6 +298,15 @@ export function HallmarkingBillRegisterModule() {
   const [isFetchingRange, setIsFetchingRange] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<HallmarkingBillRegRow | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Direct A5 print state (no preview modal)
+  const [printCustomerCopy, setPrintCustomerCopy] = useState(true);
+  const [printCompanyCopy, setPrintCompanyCopy] = useState(true);
+  const [printingRowId, setPrintingRowId] = useState<string | null>(null);
+  const [activePrintBill, setActivePrintBill] =
+    useState<PrintableHallmarkingBill | null>(null);
+  const [printSettings, setPrintSettings] =
+    useState<AllBusinessSettings | null>(null);
 
   // Initial load: customers + userAccounts + today's hallmarking bills
   useEffect(() => {
@@ -309,6 +430,56 @@ export function HallmarkingBillRegisterModule() {
     router.push(`/transactions/hallmarking-bill?editId=${encodeURIComponent(row.id)}`);
   };
 
+  const handleDirectPrintBill = async (row: HallmarkingBillRegRow) => {
+    if (!printCustomerCopy && !printCompanyCopy) {
+      toast.error("Please select Customer and/or Company copy to print.");
+      return;
+    }
+    if (printingRowId) return;
+
+    setPrintingRowId(row.id);
+    try {
+      const [billSnap, freshSettings] = await Promise.all([
+        serverGetDoc(
+          doc(db, "hallmarkingBills", row.id),
+          "hallmarkingBills:directPrint"
+        ),
+        fetchBusinessSettings(),
+      ]);
+
+      if (!billSnap.exists()) {
+        toast.error("Hallmarking bill record no longer exists.");
+        return;
+      }
+
+      const printable = mapBillDocToPrintable(billSnap.data(), freshSettings);
+      await preloadLogoImage(freshSettings.info.logoUrl.trim());
+
+      setPrintSettings(freshSettings);
+      setActivePrintBill(printable);
+
+      window.addEventListener(
+        "afterprint",
+        () => {
+          setActivePrintBill(null);
+        },
+        { once: true }
+      );
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          window.print();
+        });
+      });
+    } catch (error) {
+      console.error("Failed to print hallmarking bill:", error);
+      setActivePrintBill(null);
+      toast.error("Failed to prepare Hallmarking Bill for A5 print.");
+    } finally {
+      setPrintingRowId(null);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     if (!isSuperAdmin) {
@@ -427,28 +598,55 @@ export function HallmarkingBillRegisterModule() {
   const loadingState = isLoading || isFetchingRange;
 
   return (
-    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:h-auto print:overflow-visible print:bg-white">
-      {/* Top ERP Window Title Bar */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white print:hidden">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="text-[13px] font-medium tracking-[0.02em]">
-            Tax Invoice Register
-          </span>
-          <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
-            Bills: {displayedRows.length}
-          </span>
-        </div>
+    <>
+      <div
+        className={`flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:h-auto print:overflow-visible print:bg-white ${
+          activePrintBill ? "print:hidden" : ""
+        }`}
+      >
+        {/* Top ERP Window Title Bar */}
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white print:hidden">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="text-[13px] font-medium tracking-[0.02em]">
+              Tax Invoice Register
+            </span>
+            <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
+              Bills: {displayedRows.length}
+            </span>
+          </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[11px] font-normal text-white">
-            <input
-              type="checkbox"
-              checked={withCancelledBills}
-              onChange={(e) => setWithCancelledBills(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-[#18a957]"
-            />
-            <span>With Cancelled Bills</span>
-          </label>
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="inline-flex items-center gap-2 rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[11px] text-white">
+              <span className="hidden text-white/85 md:inline">Bill Copy:</span>
+              <label className="inline-flex cursor-pointer items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={printCustomerCopy}
+                  onChange={(e) => setPrintCustomerCopy(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[#18a957]"
+                />
+                <span>Customer</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={printCompanyCopy}
+                  onChange={(e) => setPrintCompanyCopy(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[#18a957]"
+                />
+                <span>Company</span>
+              </label>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[11px] font-normal text-white">
+              <input
+                type="checkbox"
+                checked={withCancelledBills}
+                onChange={(e) => setWithCancelledBills(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-[#18a957]"
+              />
+              <span>With Cancelled Bills</span>
+            </label>
 
           <div className="flex items-center gap-1.5">
             <button
@@ -628,18 +826,16 @@ export function HallmarkingBillRegisterModule() {
               <th className="w-22 border-r border-[#94a3b8] px-2 py-1.5 text-[11.5px] font-medium">
                 User
               </th>
-              <th
-                className={`w-22 px-2 py-1.5 text-center text-[11.5px] font-medium ${
-                  isSuperAdmin ? "border-r border-[#94a3b8]" : ""
-                }`}
-              >
+              <th className="w-22 border-r border-[#94a3b8] px-2 py-1.5 text-center text-[11.5px] font-medium">
                 Cancelled
               </th>
-              {isSuperAdmin && (
-                <th className="sticky right-0 z-20 w-20 border-l border-[#94a3b8] bg-[#8ed3f4] px-2 py-1.5 text-center text-[11.5px] font-medium shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.16)] print:hidden">
-                  Action
-                </th>
-              )}
+              <th
+                className={`sticky right-0 z-20 border-l border-[#94a3b8] bg-[#8ed3f4] px-2 py-1.5 text-center text-[11.5px] font-medium shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.16)] print:hidden ${
+                  isSuperAdmin ? "w-28" : "w-16"
+                }`}
+              >
+                Action
+              </th>
             </tr>
           </thead>
 
@@ -661,17 +857,15 @@ export function HallmarkingBillRegisterModule() {
                       <div className="h-3.5 w-14 rounded bg-[#e2e8f0]" />
                     </td>
                   ))}
-                  {isSuperAdmin && (
-                    <td className="sticky right-0 z-10 border-l border-[#cbd5e1] bg-white px-2 py-1.5 print:hidden">
-                      <div className="mx-auto h-3.5 w-12 rounded bg-[#e2e8f0]" />
-                    </td>
-                  )}
+                  <td className="sticky right-0 z-10 border-l border-[#cbd5e1] bg-white px-2 py-1.5 print:hidden">
+                    <div className="mx-auto h-3.5 w-12 rounded bg-[#e2e8f0]" />
+                  </td>
                 </tr>
               ))
             ) : displayedRows.length === 0 ? (
               <tr className="border-b border-[#64748b] bg-white">
                 <td
-                  colSpan={isSuperAdmin ? 16 : 15}
+                  colSpan={16}
                   className="px-4 py-8 text-center text-[12px] text-[#64748b]"
                 >
                   No hallmarking bill entries found for the selected filters.
@@ -729,11 +923,7 @@ export function HallmarkingBillRegisterModule() {
                   <td className="border-r border-[#cbd5e1] px-2 py-1 text-[11.5px] text-[#475569]">
                     {row.user}
                   </td>
-                  <td
-                    className={`px-2 py-1 text-center text-[11px] ${
-                      isSuperAdmin ? "border-r border-[#cbd5e1]" : ""
-                    }`}
-                  >
+                  <td className="border-r border-[#cbd5e1] px-2 py-1 text-center text-[11px]">
                     <span
                       className={`inline-flex rounded border px-1.5 py-0.5 font-medium ${
                         row.cancelled
@@ -744,26 +934,38 @@ export function HallmarkingBillRegisterModule() {
                       {row.cancelled ? "Yes" : "No"}
                     </span>
                   </td>
-                  {isSuperAdmin && (
-                    <td
-                      className={`sticky right-0 z-10 border-l border-[#cbd5e1] px-2 py-1 text-center shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.12)] print:hidden ${
-                        row.cancelled
-                          ? "bg-[#fef2f2] group-hover:bg-[#fee2e2]"
-                          : "bg-white group-hover:bg-[#fefce8]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-center gap-1">
-                        <EditActionButton
-                          onClick={() => handleEditBill(row)}
-                          label={`Edit bill ${row.billNo || row.licenseeName}`}
-                        />
-                        <DeleteActionButton
-                          onClick={() => setDeleteTarget(row)}
-                          label={`Delete bill ${row.billNo || row.licenseeName}`}
-                        />
-                      </div>
-                    </td>
-                  )}
+                  <td
+                    className={`sticky right-0 z-10 border-l border-[#cbd5e1] px-2 py-1 text-center shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.12)] print:hidden ${
+                      row.cancelled
+                        ? "bg-[#fef2f2] group-hover:bg-[#fee2e2]"
+                        : "bg-white group-hover:bg-[#fefce8]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleDirectPrintBill(row)}
+                        disabled={printingRowId === row.id}
+                        title={`Print bill ${row.billNo || row.licenseeName} (A5)`}
+                        aria-label={`Print bill ${row.billNo || row.licenseeName} (A5)`}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#bbf7d0] bg-[#ecfdf5] text-[#047857] transition-colors hover:border-[#86efac] hover:bg-[#d1fae5] disabled:cursor-wait disabled:opacity-50"
+                      >
+                        <PrintIcon className="h-3.5 w-3.5" />
+                      </button>
+                      {isSuperAdmin && (
+                        <>
+                          <EditActionButton
+                            onClick={() => handleEditBill(row)}
+                            label={`Edit bill ${row.billNo || row.licenseeName}`}
+                          />
+                          <DeleteActionButton
+                            onClick={() => setDeleteTarget(row)}
+                            label={`Delete bill ${row.billNo || row.licenseeName}`}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </td>
                 </tr>
               ))
             )}
@@ -874,6 +1076,38 @@ export function HallmarkingBillRegisterModule() {
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
       />
-    </div>
+      </div>
+
+      {/* Print-only Direct A5 Bill Container (No Modal) */}
+      {activePrintBill && printSettings ? (
+        <div className="hidden print:block print:bg-white">
+          <style>{`
+            @media print {
+              @page {
+                size: A5 landscape;
+                margin: 6mm;
+              }
+            }
+          `}</style>
+          {printCustomerCopy && (
+            <InvoiceA5Sheet
+              bill={activePrintBill}
+              settings={printSettings}
+              copyLabel="ORIGINAL"
+            />
+          )}
+          {printCustomerCopy && printCompanyCopy && (
+            <div className="hidden print:block print:break-before-page" />
+          )}
+          {printCompanyCopy && (
+            <InvoiceA5Sheet
+              bill={activePrintBill}
+              settings={printSettings}
+              copyLabel="DUPLICATE"
+            />
+          )}
+        </div>
+      ) : null}
+    </>
   );
 }

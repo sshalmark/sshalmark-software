@@ -78,7 +78,7 @@ function formatDateReadable(isoDate: string): string {
   return `${day}-${month}-${year}`;
 }
 
-function InvoiceA5Sheet({
+export function InvoiceA5Sheet({
   bill,
   settings,
   copyLabel,
