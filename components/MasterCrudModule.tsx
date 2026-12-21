@@ -48,6 +48,7 @@ export interface MasterFieldConfig {
   label: string;
   placeholder: string;
   typeTag: string;
+  defaultValue?: string;
   required?: boolean;
   maxLength?: number;
 }
@@ -138,7 +139,7 @@ export function MasterCrudModule({
   const { isSuperAdmin } = useAuth();
 
   const [formValues, setFormValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(fields.map((f) => [f.key, ""]))
+    Object.fromEntries(fields.map((f) => [f.key, f.defaultValue ?? ""]))
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MasterRecord | null>(null);
@@ -206,7 +207,9 @@ export function MasterCrudModule({
   };
 
   const resetForm = () => {
-    setFormValues(Object.fromEntries(fields.map((f) => [f.key, ""])));
+    setFormValues(
+      Object.fromEntries(fields.map((f) => [f.key, f.defaultValue ?? ""]))
+    );
     setEditingId(null);
   };
 
@@ -223,7 +226,9 @@ export function MasterCrudModule({
     }
     setEditingId(record.id);
     setFormValues(
-      Object.fromEntries(fields.map((f) => [f.key, record.values[f.key] ?? ""]))
+      Object.fromEntries(
+        fields.map((f) => [f.key, record.values[f.key] ?? f.defaultValue ?? ""])
+      )
     );
     setLookupOpen(false);
     toast.info(

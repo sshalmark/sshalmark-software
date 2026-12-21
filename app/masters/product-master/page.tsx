@@ -20,8 +20,9 @@ const PRODUCT_FIELDS: MasterFieldConfig[] = [
   {
     key: "hsnCode",
     label: "HSN Code",
-    placeholder: "e.g. 71131910",
+    placeholder: "e.g. 998346",
     typeTag: "text",
+    defaultValue: "998346",
     required: true,
     maxLength: 24,
   },
