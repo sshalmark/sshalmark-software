@@ -1,4 +1,4 @@
-// Network-only PWA Service Worker (ZERO CACHING policy)
+// Network-only PWA Service Worker (ZERO CACHING policy) - v2
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
 });

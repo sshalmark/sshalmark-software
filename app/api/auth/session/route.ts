@@ -66,7 +66,7 @@ async function verifyFirebaseIdToken(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (originHeader) {
+  if (originHeader && originHeader !== "null") {
     headers.Referer = originHeader;
   }
 
@@ -310,11 +310,21 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(request: NextRequest) {
+  const isHttps =
+    request.nextUrl.protocol === "https:" ||
+    request.headers.get("x-forwarded-proto") === "https";
+
   const response = NextResponse.json(
     { authenticated: false },
     { status: 200, headers: NO_STORE_HEADERS }
   );
-  response.cookies.delete(SESSION_COOKIE_NAME);
+  response.cookies.set(SESSION_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isHttps,
+    path: "/",
+    maxAge: 0,
+  });
   return response;
 }

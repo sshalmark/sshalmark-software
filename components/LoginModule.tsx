@@ -1,8 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
 import { signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
@@ -11,7 +10,6 @@ import { usePwa } from "@/components/PwaProvider";
 import { useToast } from "@/components/ToastProvider";
 
 export function LoginModule() {
-  const router = useRouter();
   const toast = useToast();
   const { refreshSession } = useAuth();
   const {
@@ -23,6 +21,8 @@ export function LoginModule() {
     triggerInstall,
   } = usePwa();
 
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -33,8 +33,11 @@ export function LoginModule() {
     event.preventDefault();
     if (isSubmitting) return;
 
-    const cleanEmail = email.trim();
-    if (!cleanEmail || !password) {
+    // Read DOM input values as fallback so PWA autofill / password managers always stay in sync
+    const rawEmail = email || emailInputRef.current?.value || "";
+    const rawPassword = password || passwordInputRef.current?.value || "";
+    const cleanEmail = rawEmail.trim();
+    if (!cleanEmail || !rawPassword) {
       setErrorMsg("Please enter both Email and Password.");
       return;
     }
@@ -42,8 +45,12 @@ export function LoginModule() {
     setErrorMsg(null);
     setIsSubmitting(true);
     try {
-      await signInWithEmailAndPassword(auth, cleanEmail, password);
-      const { session, error } = await refreshSession();
+      const credential = await signInWithEmailAndPassword(
+        auth,
+        cleanEmail,
+        rawPassword
+      );
+      const { session, error } = await refreshSession(credential.user, false);
 
       if (!session) {
         await signOut(auth).catch(() => undefined);
@@ -57,8 +64,10 @@ export function LoginModule() {
             ? "Signed in as Admin."
             : "Signed in securely."
       );
-      router.replace("/");
-      router.refresh();
+      if (typeof window !== "undefined") {
+        window.location.replace("/");
+        return;
+      }
     } catch (err) {
       const rawMsg =
         err instanceof Error ? err.message : "Authentication failed.";
@@ -67,13 +76,15 @@ export function LoginModule() {
         rawMsg.includes("auth/user-not-found") ||
         rawMsg.includes("auth/wrong-password")
           ? "Invalid email or password. Ensure this email/password user exists in Firebase Authentication."
-          : rawMsg.includes("auth/operation-not-allowed")
-            ? "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
-            : rawMsg.includes("auth/user-disabled")
-              ? "This Firebase account has been disabled."
-              : rawMsg.includes("auth/too-many-requests")
-                ? "Too many login attempts. Please wait a moment and try again."
-                : rawMsg;
+          : rawMsg.includes("auth/invalid-email")
+            ? "Please enter a valid email address."
+            : rawMsg.includes("auth/operation-not-allowed")
+              ? "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
+              : rawMsg.includes("auth/user-disabled")
+                ? "This Firebase account has been disabled."
+                : rawMsg.includes("auth/too-many-requests")
+                  ? "Too many login attempts. Please wait a moment and try again."
+                  : rawMsg;
       setErrorMsg(friendly);
       toast.error(friendly);
     } finally {
@@ -153,9 +164,14 @@ export function LoginModule() {
                 Email Address
               </label>
               <input
+                ref={emailInputRef}
                 id="login-email"
+                name="email"
                 type="email"
-                autoComplete="email"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 autoFocus
                 required
                 value={email}
@@ -175,7 +191,9 @@ export function LoginModule() {
               </label>
               <div className="flex items-center gap-1.5">
                 <input
+                  ref={passwordInputRef}
                   id="login-password"
+                  name="password"
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
                   required
