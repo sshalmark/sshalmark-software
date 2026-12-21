@@ -20,6 +20,7 @@ import {
   InstallAppIcon,
   MenuHamburgerIcon,
   PrintIcon,
+  ReloadIcon,
   SearchIcon,
   SubMenuIcon,
 } from "@/components/Icons";
@@ -448,6 +449,19 @@ export function AppHeader() {
               className="flex h-7 w-7 items-center justify-center rounded-md border border-[#e4e4e7] bg-[#fafafa] text-[#71717a] hover:text-[#171717] sm:hidden"
             >
               <SearchIcon className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                closeAllMenus();
+                window.location.reload();
+              }}
+              title="Reload page"
+              aria-label="Reload page"
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#e4e4e7] bg-[#fafafa] text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#171717]"
+            >
+              <ReloadIcon className="h-3.5 w-3.5" />
             </button>
 
             {canAccessPath("/utilities/user-accounts") ? (
