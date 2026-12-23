@@ -7,13 +7,15 @@ export function EditActionButton({
   onClick,
   label = "Edit record",
   disabled = false,
+  allowAllUsers = false,
 }: {
   onClick: () => void;
   label?: string;
   disabled?: boolean;
+  allowAllUsers?: boolean;
 }) {
   const { isSuperAdmin } = useAuth();
-  if (!isSuperAdmin) return null;
+  if (!allowAllUsers && !isSuperAdmin) return null;
   return (
     <button
       type="button"
@@ -32,13 +34,15 @@ export function DeleteActionButton({
   onClick,
   label = "Delete record",
   disabled = false,
+  allowAllUsers = false,
 }: {
   onClick: () => void;
   label?: string;
   disabled?: boolean;
+  allowAllUsers?: boolean;
 }) {
   const { isSuperAdmin } = useAuth();
-  if (!isSuperAdmin) return null;
+  if (!allowAllUsers && !isSuperAdmin) return null;
   return (
     <button
       type="button"

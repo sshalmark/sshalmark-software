@@ -39,7 +39,7 @@ import {
   type HallmarkBillModuleSettings,
 } from "@/lib/settings";
 import { useAuth } from "@/components/AuthProvider";
-import { DeleteActionButton } from "@/components/ActionButtons";
+import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { NumberInput } from "@/components/NumberInput";
@@ -151,10 +151,17 @@ function getTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function createItemRowId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export function HallmarkingBillModule() {
   const toast = useToast();
   const router = useRouter();
-  const { isSuperAdmin, isLoading: isAuthLoading } = useAuth();
+  const { isLoading: isAuthLoading } = useAuth();
 
   // Reference data
   const [cities, setCities] = useState<string[]>([]);
@@ -191,6 +198,7 @@ export function HallmarkingBillModule() {
 
   // 3. Product / Item Entry & 4. Product Details Grid
   const [itemDraft, setItemDraft] = useState<ItemDraft>(INITIAL_ITEM_DRAFT);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [billItems, setBillItems] = useState<HallmarkingBillItem[]>([]);
 
   // 7. Tax & Amount Details + 8. Additional Details + 9. Print Options
@@ -344,19 +352,12 @@ export function HallmarkingBillModule() {
     };
   }, [toast]);
 
-  // Load existing Hallmarking Bill when opened from Register with ?editId=<id> (Super Admin only)
+  // Load existing Hallmarking Bill when opened from Register with ?editId=<id> (allowed for all users)
   useEffect(() => {
     if (isLoading || isAuthLoading || typeof window === "undefined") return;
     const editIdParam =
       new URLSearchParams(window.location.search).get("editId")?.trim() ?? "";
     if (!editIdParam || loadedEditIdRef.current === editIdParam) return;
-
-    if (!isSuperAdmin) {
-      loadedEditIdRef.current = editIdParam;
-      toast.error("Only Super Admin can edit Hallmarking Bills.");
-      router.replace("/views/hallmarking-bill-reg");
-      return;
-    }
 
     loadedEditIdRef.current = editIdParam;
     let active = true;
@@ -448,7 +449,7 @@ export function HallmarkingBillModule() {
     return () => {
       active = false;
     };
-  }, [isAuthLoading, isLoading, isSuperAdmin, router, toast]);
+  }, [isAuthLoading, isLoading, router, toast]);
 
   useEffect(() => {
     if (!isSaving && pendingFocusFirstRef.current && !printInvoice) {
@@ -569,10 +570,15 @@ export function HallmarkingBillModule() {
     const recWeight = Number(itemDraft.recWeight || 0);
     const recPieces = Number(itemDraft.recPieces || 0);
     const rejectedPcs = Number(itemDraft.rejectedPcs || 0);
-    const rate = moduleRates.rate;
-    const computedAmount = itemDraft.c2
+    const rate = Number(itemDraft.rate || moduleRates.rate);
+    const autoAmount = itemDraft.c2
       ? roundTwo(moduleRates.c2Rate)
       : roundTwo((recPieces + rejectedPcs) * rate);
+    const manualAmount =
+      itemDraft.amount.trim() !== "" ? Number(itemDraft.amount) : NaN;
+    const computedAmount = !Number.isNaN(manualAmount)
+      ? roundTwo(manualAmount)
+      : autoAmount;
 
     if (
       Number.isNaN(recWeight) ||
@@ -585,8 +591,8 @@ export function HallmarkingBillModule() {
       return;
     }
 
-    const newRow: HallmarkingBillItem = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    const rowPayload: HallmarkingBillItem = {
+      id: editingItemId ?? createItemRowId(),
       productId: itemDraft.productId,
       productName: itemDraft.productName.trim(),
       requestNo: itemDraft.requestNo.trim(),
@@ -599,18 +605,67 @@ export function HallmarkingBillModule() {
       c2: itemDraft.c2,
     };
 
-    setBillItems((prev) => [...prev, newRow]);
+    if (editingItemId) {
+      setBillItems((prev) =>
+        prev.map((row) => (row.id === editingItemId ? rowPayload : row))
+      );
+      setEditingItemId(null);
+      toast.info(`Updated "${rowPayload.productName}" in bill grid.`);
+    } else {
+      setBillItems((prev) => [...prev, rowPayload]);
+      toast.info(`Added "${rowPayload.productName}" to bill grid.`);
+    }
+
     setItemDraft({
       ...INITIAL_ITEM_DRAFT,
       rate: moduleRates.rate.toFixed(2),
     });
     setCustomInWords(null);
-    toast.info(`Added "${newRow.productName}" to bill grid.`);
+    requestAnimationFrame(() => productSelectRef.current?.focus());
+  };
+
+  const handleEditItem = (row: HallmarkingBillItem) => {
+    const matchedProduct =
+      products.find((p) => p.id === row.productId) ??
+      products.find(
+        (p) =>
+          p.productName.trim().toLowerCase() ===
+          row.productName.trim().toLowerCase()
+      );
+    setEditingItemId(row.id);
+    setItemDraft({
+      productId: matchedProduct?.id ?? row.productId,
+      productName: matchedProduct?.productName ?? row.productName,
+      requestNo: row.requestNo,
+      recWeight: row.recWeight ? String(row.recWeight) : "",
+      recPieces: String(row.recPieces),
+      rejectedPcs: String(row.rejectedPcs),
+      rate: (row.rate || moduleRates.rate).toFixed(2),
+      amount: row.amount.toFixed(2),
+      hsnCode: row.hsnCode || matchedProduct?.hsnCode || "",
+      c2: row.c2,
+    });
+    requestAnimationFrame(() => productSelectRef.current?.focus());
+  };
+
+  const handleCancelEditItem = () => {
+    setEditingItemId(null);
+    setItemDraft({
+      ...INITIAL_ITEM_DRAFT,
+      rate: moduleRates.rate.toFixed(2),
+    });
     requestAnimationFrame(() => productSelectRef.current?.focus());
   };
 
   const handleRemoveItem = (id: string) => {
     setBillItems((prev) => prev.filter((row) => row.id !== id));
+    if (editingItemId === id) {
+      setEditingItemId(null);
+      setItemDraft({
+        ...INITIAL_ITEM_DRAFT,
+        rate: moduleRates.rate.toFixed(2),
+      });
+    }
     setCustomInWords(null);
     toast.info("Item removed from bill grid.");
   };
@@ -684,6 +739,7 @@ export function HallmarkingBillModule() {
       ...INITIAL_ITEM_DRAFT,
       rate: moduleRates.rate.toFixed(2),
     });
+    setEditingItemId(null);
     setBillItems([]);
     setGstEnabled(true);
     setCustomInWords(null);
@@ -694,10 +750,6 @@ export function HallmarkingBillModule() {
 
   const handleSaveBill = async (shouldPrint: boolean) => {
     if (isSubmittingRef.current) return;
-    if (editingBillId && !isSuperAdmin) {
-      toast.error("Only Super Admin can update Hallmarking Bills.");
-      return;
-    }
     if (!partyName.trim()) {
       toast.error("Please select a Party Name.");
       return;
@@ -1401,10 +1453,24 @@ export function HallmarkingBillModule() {
                 type="button"
                 onClick={handleAddItem}
                 disabled={isSaving}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-sm bg-[#18a957] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#14904a] disabled:opacity-60"
+                className={`inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-sm px-3 text-[11.5px] font-medium text-white transition-colors disabled:opacity-60 ${
+                  editingItemId
+                    ? "bg-[#2563eb] hover:bg-[#1d4ed8]"
+                    : "bg-[#18a957] hover:bg-[#14904a]"
+                }`}
               >
-                + Add
+                {editingItemId ? "Update" : "+ Add"}
               </button>
+              {editingItemId && (
+                <button
+                  type="button"
+                  onClick={handleCancelEditItem}
+                  disabled={isSaving}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-[#94a3b8] bg-white px-2 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#f1f5f9] disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -1442,7 +1508,7 @@ export function HallmarkingBillModule() {
                   <th className="border-r border-[#6ba1c7]/70 px-2.5 py-1.5">
                     HSN Code
                   </th>
-                  <th className="w-12 px-2 py-1.5 text-center">Del</th>
+                  <th className="w-20 px-2 py-1.5 text-center">Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -1460,7 +1526,11 @@ export function HallmarkingBillModule() {
                   billItems.map((row, idx) => (
                     <tr
                       key={row.id}
-                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#f8fafc]"
+                      className={`border-b border-[#cbd5e1] transition-colors ${
+                        editingItemId === row.id
+                          ? "bg-[#e0f2fe]"
+                          : "bg-white hover:bg-[#f8fafc]"
+                      }`}
                     >
                       <td className="border-r border-[#cbd5e1] bg-[#d8eefb]/60 px-2.5 py-1 text-[11.5px] font-medium text-[#334155]">
                         {idx + 1}
@@ -1495,10 +1565,18 @@ export function HallmarkingBillModule() {
                         {row.hsnCode || "—"}
                       </td>
                       <td className="px-2 py-0.5 text-center">
-                        <DeleteActionButton
-                          onClick={() => handleRemoveItem(row.id)}
-                          label={`Remove ${row.productName}`}
-                        />
+                        <div className="flex items-center justify-center gap-1">
+                          <EditActionButton
+                            allowAllUsers
+                            onClick={() => handleEditItem(row)}
+                            label={`Edit ${row.productName}`}
+                          />
+                          <DeleteActionButton
+                            allowAllUsers
+                            onClick={() => handleRemoveItem(row.id)}
+                            label={`Remove ${row.productName}`}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))

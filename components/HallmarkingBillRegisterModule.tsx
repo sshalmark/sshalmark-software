@@ -18,7 +18,6 @@ import {
 import { db } from "@/lib/firebase";
 import { serverDeleteDoc, serverGetDoc, serverGetDocs } from "@/lib/firestoreServer";
 import { fetchBusinessSettings, type AllBusinessSettings } from "@/lib/settings";
-import { useAuth } from "@/components/AuthProvider";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import {
   InvoiceA5Sheet,
@@ -281,7 +280,6 @@ async function fetchBillsInRange(
 export function HallmarkingBillRegisterModule() {
   const router = useRouter();
   const toast = useToast();
-  const { isSuperAdmin } = useAuth();
 
   // Filters
   const [fromDate, setFromDate] = useState("");
@@ -423,10 +421,6 @@ export function HallmarkingBillRegisterModule() {
   };
 
   const handleEditBill = (row: HallmarkingBillRegRow) => {
-    if (!isSuperAdmin) {
-      toast.error("Only Super Admin can edit Hallmarking Bills.");
-      return;
-    }
     router.push(`/transactions/hallmarking-bill?editId=${encodeURIComponent(row.id)}`);
   };
 
@@ -482,11 +476,6 @@ export function HallmarkingBillRegisterModule() {
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    if (!isSuperAdmin) {
-      toast.error("Only Super Admin can delete Hallmarking Bills.");
-      setDeleteTarget(null);
-      return;
-    }
     setIsDeleting(true);
     try {
       await serverDeleteDoc(
@@ -829,11 +818,7 @@ export function HallmarkingBillRegisterModule() {
               <th className="w-22 border-r border-[#94a3b8] px-2 py-1.5 text-center text-[11.5px] font-medium">
                 Cancelled
               </th>
-              <th
-                className={`sticky right-0 z-20 border-l border-[#94a3b8] bg-[#8ed3f4] px-2 py-1.5 text-center text-[11.5px] font-medium shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.16)] print:hidden ${
-                  isSuperAdmin ? "w-28" : "w-16"
-                }`}
-              >
+              <th className="sticky right-0 z-20 w-28 border-l border-[#94a3b8] bg-[#8ed3f4] px-2 py-1.5 text-center text-[11.5px] font-medium shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.16)] print:hidden">
                 Action
               </th>
             </tr>
@@ -952,18 +937,16 @@ export function HallmarkingBillRegisterModule() {
                       >
                         <PrintIcon className="h-3.5 w-3.5" />
                       </button>
-                      {isSuperAdmin && (
-                        <>
-                          <EditActionButton
-                            onClick={() => handleEditBill(row)}
-                            label={`Edit bill ${row.billNo || row.licenseeName}`}
-                          />
-                          <DeleteActionButton
-                            onClick={() => setDeleteTarget(row)}
-                            label={`Delete bill ${row.billNo || row.licenseeName}`}
-                          />
-                        </>
-                      )}
+                      <EditActionButton
+                        allowAllUsers
+                        onClick={() => handleEditBill(row)}
+                        label={`Edit bill ${row.billNo || row.licenseeName}`}
+                      />
+                      <DeleteActionButton
+                        allowAllUsers
+                        onClick={() => setDeleteTarget(row)}
+                        label={`Delete bill ${row.billNo || row.licenseeName}`}
+                      />
                     </div>
                   </td>
                 </tr>
