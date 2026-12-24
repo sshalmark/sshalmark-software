@@ -40,8 +40,10 @@ interface OutstandingRow {
   groupName: string;
   ledgerName: string;
   mobileNo2: string;
-  jama: number;
-  kharchu: number;
+  cashJama: number;
+  cashKharchu: number;
+  receiptJama: number;
+  receiptKharchu: number;
 }
 
 function roundTwo(n: number): number {
@@ -69,49 +71,67 @@ function formatDateReadable(isoDate: string): string {
 
 async function fetchOutstandingData(asOfDate: string): Promise<{
   customers: CustomerBase[];
-  debitsById: Record<string, number>;
-  creditsById: Record<string, number>;
+  cashDebitsById: Record<string, number>;
+  cashCreditsById: Record<string, number>;
+  receiptDebitsById: Record<string, number>;
+  receiptCreditsById: Record<string, number>;
 }> {
-  const [custSnap, hbSnap, tcSnap, cbSnap, rcSnap, opSnap] = await Promise.all([
-    serverGetDocs(
-      query(collection(db, "customers"), orderBy("name", "asc")),
-      "customers:outstanding"
-    ),
-    serverGetDocs(
-      asOfDate
-        ? query(
-            collection(db, "hallmarkingBills"),
-            where("billDate", "<=", asOfDate)
-          )
-        : collection(db, "hallmarkingBills"),
-      "hallmarkingBills:outstanding"
-    ),
-    serverGetDocs(
-      asOfDate
-        ? query(
-            collection(db, "testCertificateBills"),
-            where("billDate", "<=", asOfDate)
-          )
-        : collection(db, "testCertificateBills"),
-      "testCertificateBills:outstanding"
-    ),
-    serverGetDocs(
-      asOfDate
-        ? query(collection(db, "cashBills"), where("billDate", "<=", asOfDate))
-        : collection(db, "cashBills"),
-      "cashBills:outstanding"
-    ),
-    serverGetDocs(
-      asOfDate
-        ? query(collection(db, "receipts"), where("entryDate", "<=", asOfDate))
-        : collection(db, "receipts"),
-      "receipts:outstanding"
-    ),
-    serverGetDocs(
-      collection(db, "customerOpenings"),
-      "customerOpenings:outstanding"
-    ),
-  ]);
+  const [custSnap, hbSnap, tcSnap, cbSnap, rcSnap, crSnap, opSnap] =
+    await Promise.all([
+      serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:outstanding"
+      ),
+      serverGetDocs(
+        asOfDate
+          ? query(
+              collection(db, "hallmarkingBills"),
+              where("billDate", "<=", asOfDate)
+            )
+          : collection(db, "hallmarkingBills"),
+        "hallmarkingBills:outstanding"
+      ),
+      serverGetDocs(
+        asOfDate
+          ? query(
+              collection(db, "testCertificateBills"),
+              where("billDate", "<=", asOfDate)
+            )
+          : collection(db, "testCertificateBills"),
+        "testCertificateBills:outstanding"
+      ),
+      serverGetDocs(
+        asOfDate
+          ? query(
+              collection(db, "cashBills"),
+              where("billDate", "<=", asOfDate)
+            )
+          : collection(db, "cashBills"),
+        "cashBills:outstanding"
+      ),
+      serverGetDocs(
+        asOfDate
+          ? query(
+              collection(db, "receipts"),
+              where("entryDate", "<=", asOfDate)
+            )
+          : collection(db, "receipts"),
+        "receipts:outstanding"
+      ),
+      serverGetDocs(
+        asOfDate
+          ? query(
+              collection(db, "cashReceipts"),
+              where("entryDate", "<=", asOfDate)
+            )
+          : collection(db, "cashReceipts"),
+        "cashReceipts:outstanding"
+      ),
+      serverGetDocs(
+        collection(db, "customerOpenings"),
+        "customerOpenings:outstanding"
+      ),
+    ]);
 
   const customers: CustomerBase[] = custSnap.docs.map((d) => {
     const data = d.data();
@@ -124,51 +144,81 @@ async function fetchOutstandingData(asOfDate: string): Promise<{
     };
   });
 
-  const debitsById: Record<string, number> = {};
-  const creditsById: Record<string, number> = {};
+  const cashDebitsById: Record<string, number> = {};
+  const cashCreditsById: Record<string, number> = {};
+  const receiptDebitsById: Record<string, number> = {};
+  const receiptCreditsById: Record<string, number> = {};
 
-  const addDebit = (id: string, amount: number) => {
+  const addAmount = (
+    bucket: Record<string, number>,
+    id: string,
+    amount: number
+  ) => {
     if (!id || Number.isNaN(amount)) return;
-    debitsById[id] = (debitsById[id] ?? 0) + amount;
-  };
-
-  const addCredit = (id: string, amount: number) => {
-    if (!id || Number.isNaN(amount)) return;
-    creditsById[id] = (creditsById[id] ?? 0) + amount;
+    bucket[id] = (bucket[id] ?? 0) + amount;
   };
 
   for (const docSnap of hbSnap.docs) {
     const d = docSnap.data();
-    addDebit(String(d.partyId ?? ""), Number(d.netAmount ?? 0));
+    if (Boolean(d.cancelled)) continue;
+    addAmount(receiptDebitsById, String(d.partyId ?? ""), Number(d.netAmount ?? 0));
   }
 
   for (const docSnap of tcSnap.docs) {
     const d = docSnap.data();
-    addDebit(String(d.partyId ?? ""), Number(d.finalAmount ?? 0));
-  }
-
-  for (const docSnap of cbSnap.docs) {
-    const d = docSnap.data();
-    const finalAmt = Number(d.finalAmount ?? 0);
-    const paidOnBill = Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0);
-    const unpaid = Math.max(0, finalAmt - paidOnBill);
-    addDebit(String(d.customerId ?? ""), unpaid);
+    if (Boolean(d.cancelled)) continue;
+    addAmount(
+      receiptDebitsById,
+      String(d.partyId ?? ""),
+      Number(d.finalAmount ?? 0)
+    );
   }
 
   for (const docSnap of rcSnap.docs) {
     const d = docSnap.data();
     const received = Number(d.paidCash ?? 0) + Number(d.discount ?? 0);
-    addCredit(String(d.ledgerId ?? ""), received);
+    addAmount(receiptCreditsById, String(d.ledgerId ?? ""), received);
+  }
+
+  for (const docSnap of cbSnap.docs) {
+    const d = docSnap.data();
+    if (Boolean(d.cancelled)) continue;
+    const custId = String(d.customerId ?? "");
+    const finalAmt = Number(d.finalAmount ?? 0);
+    const paidOnBill = Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0);
+    addAmount(cashDebitsById, custId, finalAmt);
+    addAmount(cashCreditsById, custId, paidOnBill);
+  }
+
+  for (const docSnap of crSnap.docs) {
+    const d = docSnap.data();
+    const custId = String(d.customerId ?? d.ledgerId ?? "");
+    const received =
+      Number(d.paidCash ?? d.amount ?? 0) + Number(d.discount ?? 0);
+    addAmount(cashCreditsById, custId, received);
   }
 
   for (const docSnap of opSnap.docs) {
     const d = docSnap.data();
     const opDate = String(d.openingDate ?? "").trim();
     if (asOfDate && opDate && opDate > asOfDate) continue;
-    addDebit(String(d.customerId ?? ""), Number(d.amount ?? 0));
+    const custId = String(d.customerId ?? "");
+    const amount = Number(d.amount ?? 0);
+    const billType = String(d.billType ?? "").trim().toUpperCase();
+    if (billType === "CASH BILL") {
+      addAmount(cashDebitsById, custId, amount);
+    } else {
+      addAmount(receiptDebitsById, custId, amount);
+    }
   }
 
-  return { customers, debitsById, creditsById };
+  return {
+    customers,
+    cashDebitsById,
+    cashCreditsById,
+    receiptDebitsById,
+    receiptCreditsById,
+  };
 }
 
 export function OutstandingCustomerModule() {
@@ -183,8 +233,10 @@ export function OutstandingCustomerModule() {
 
   // Data
   const [customers, setCustomers] = useState<CustomerBase[]>([]);
-  const [debitsById, setDebitsById] = useState<Record<string, number>>({});
-  const [creditsById, setCreditsById] = useState<Record<string, number>>({});
+  const [cashDebitsById, setCashDebitsById] = useState<Record<string, number>>({});
+  const [cashCreditsById, setCashCreditsById] = useState<Record<string, number>>({});
+  const [receiptDebitsById, setReceiptDebitsById] = useState<Record<string, number>>({});
+  const [receiptCreditsById, setReceiptCreditsById] = useState<Record<string, number>>({});
   const [pageIndex, setPageIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isFetchingDate, setIsFetchingDate] = useState(false);
@@ -198,8 +250,10 @@ export function OutstandingCustomerModule() {
         if (!active) return;
         setAsOfDate(today);
         setCustomers(res.customers);
-        setDebitsById(res.debitsById);
-        setCreditsById(res.creditsById);
+        setCashDebitsById(res.cashDebitsById);
+        setCashCreditsById(res.cashCreditsById);
+        setReceiptDebitsById(res.receiptDebitsById);
+        setReceiptCreditsById(res.receiptCreditsById);
         setIsLoading(false);
       })
       .catch((err: unknown) => {
@@ -226,8 +280,10 @@ export function OutstandingCustomerModule() {
     fetchOutstandingData(nextDate)
       .then((res) => {
         setCustomers(res.customers);
-        setDebitsById(res.debitsById);
-        setCreditsById(res.creditsById);
+        setCashDebitsById(res.cashDebitsById);
+        setCashCreditsById(res.cashCreditsById);
+        setReceiptDebitsById(res.receiptDebitsById);
+        setReceiptCreditsById(res.receiptCreditsById);
       })
       .catch((err: unknown) => {
         toast.error(
@@ -278,14 +334,25 @@ export function OutstandingCustomerModule() {
         }
       }
 
-      const debit = debitsById[cust.id] ?? 0;
-      const credit = creditsById[cust.id] ?? 0;
-      const net = roundTwo(debit - credit);
+      const cashDebit = cashDebitsById[cust.id] ?? 0;
+      const cashCredit = cashCreditsById[cust.id] ?? 0;
+      const cashNet = roundTwo(cashDebit - cashCredit);
+      const cashJama = cashNet < 0 ? Math.abs(cashNet) : 0;
+      const cashKharchu = cashNet > 0 ? cashNet : 0;
 
-      const jama = net < 0 ? Math.abs(net) : 0;
-      const kharchu = net > 0 ? net : 0;
+      const receiptDebit = receiptDebitsById[cust.id] ?? 0;
+      const receiptCredit = receiptCreditsById[cust.id] ?? 0;
+      const receiptNet = roundTwo(receiptDebit - receiptCredit);
+      const receiptJama = receiptNet < 0 ? Math.abs(receiptNet) : 0;
+      const receiptKharchu = receiptNet > 0 ? receiptNet : 0;
 
-      if (!showZeroBalances && jama === 0 && kharchu === 0) {
+      if (
+        !showZeroBalances &&
+        cashJama === 0 &&
+        cashKharchu === 0 &&
+        receiptJama === 0 &&
+        receiptKharchu === 0
+      ) {
         continue;
       }
 
@@ -294,24 +361,41 @@ export function OutstandingCustomerModule() {
         groupName: cust.groupName,
         ledgerName: cust.name,
         mobileNo2: cust.mobileNo2 || cust.mobileNo,
-        jama,
-        kharchu,
+        cashJama,
+        cashKharchu,
+        receiptJama,
+        receiptKharchu,
       });
     }
 
     return rows;
-  }, [creditsById, customers, debitsById, groupName, debouncedSearchName, showZeroBalances]);
+  }, [
+    cashCreditsById,
+    cashDebitsById,
+    customers,
+    debouncedSearchName,
+    groupName,
+    receiptCreditsById,
+    receiptDebitsById,
+    showZeroBalances,
+  ]);
 
   const totals = useMemo(() => {
-    let totalJama = 0;
-    let totalKharchu = 0;
+    let cashJama = 0;
+    let cashKharchu = 0;
+    let receiptJama = 0;
+    let receiptKharchu = 0;
     for (const row of allOutstandingRows) {
-      totalJama += row.jama;
-      totalKharchu += row.kharchu;
+      cashJama += row.cashJama;
+      cashKharchu += row.cashKharchu;
+      receiptJama += row.receiptJama;
+      receiptKharchu += row.receiptKharchu;
     }
     return {
-      jama: roundTwo(totalJama),
-      kharchu: roundTwo(totalKharchu),
+      cashJama: roundTwo(cashJama),
+      cashKharchu: roundTwo(cashKharchu),
+      receiptJama: roundTwo(receiptJama),
+      receiptKharchu: roundTwo(receiptKharchu),
     };
   }, [allOutstandingRows]);
 
@@ -382,7 +466,7 @@ export function OutstandingCustomerModule() {
       </div>
 
       {/* Centered Single-Viewport ERP Panel */}
-      <div className="mx-auto my-2 flex min-h-0 w-full max-w-[1040px] flex-1 flex-col overflow-hidden border border-[#64748b] bg-white shadow-xs print:my-0 print:max-w-none print:overflow-visible print:border-[#d4d4d8]">
+      <div className="mx-auto my-2 flex min-h-0 w-full max-w-[1220px] flex-1 flex-col overflow-hidden border border-[#64748b] bg-white shadow-xs print:my-0 print:max-w-none print:overflow-visible print:border-[#d4d4d8]">
         {/* Top Filter Row */}
         <div className="flex shrink-0 flex-wrap items-end gap-3 border-b border-[#cbd5e1] bg-white px-4 py-2 print:hidden">
           <div className="flex flex-col gap-1">
@@ -467,9 +551,9 @@ export function OutstandingCustomerModule() {
 
         {/* Outstanding List Table inside Fixed Scrollable Container */}
         <div className="min-h-0 flex-1 overflow-auto bg-[#e2e8f0]/40 print:overflow-visible print:bg-white">
-          <table className="w-full min-w-[760px] border-collapse bg-white text-left">
+          <table className="w-full min-w-[940px] border-collapse bg-white text-left">
             <thead className="sticky top-0 z-10">
-              {/* Top Grouped Header Row ("Cash" spanning JAMA & KHARCHU) */}
+              {/* Top Grouped Header Row ("Cash Bills" & "Receipt Bills") */}
               <tr className="bg-white">
                 <th
                   colSpan={4}
@@ -479,28 +563,40 @@ export function OutstandingCustomerModule() {
                   colSpan={2}
                   className="border border-[#64748b] bg-[#cdfaf8] px-3 py-1 text-center text-[12px] font-medium text-[#0f172a]"
                 >
-                  Cash
+                  Cash Bills
+                </th>
+                <th
+                  colSpan={2}
+                  className="border border-[#64748b] bg-[#dbeafe] px-3 py-1 text-center text-[12px] font-medium text-[#1e3a8a]"
+                >
+                  Receipt Bills (Hallmarking / TC)
                 </th>
               </tr>
 
               {/* Sky-Blue Column Headers */}
               <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
-                <th className="w-14 border-r border-[#94a3b8] px-2 py-1.5 text-center text-[11.5px] font-medium">
+                <th className="w-12 border-r border-[#94a3b8] px-2 py-1.5 text-center text-[11.5px] font-medium">
                   SNo
                 </th>
-                <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
+                <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
                   Group Name
                 </th>
-                <th className="min-w-[220px] border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
+                <th className="min-w-[200px] border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
                   Ledger Name
                 </th>
-                <th className="w-36 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
+                <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
                   Mobile No. 2
                 </th>
-                <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
+                <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
                   JAMA
                 </th>
-                <th className="w-32 px-2.5 py-1.5 text-right text-[11.5px] font-medium">
+                <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
+                  KHARCHU
+                </th>
+                <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
+                  JAMA
+                </th>
+                <th className="w-28 px-2.5 py-1.5 text-right text-[11.5px] font-medium">
                   KHARCHU
                 </th>
               </tr>
@@ -526,13 +622,15 @@ export function OutstandingCustomerModule() {
                       <div className="h-3.5 w-24 rounded bg-[#e2e8f0]" />
                     </td>
                     <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/75 px-2.5 py-1.5" />
-                    <td className="bg-[#cdfaf8]/75 px-2.5 py-1.5" />
+                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/75 px-2.5 py-1.5" />
+                    <td className="border-r border-[#cbd5e1] bg-[#eff6ff]/80 px-2.5 py-1.5" />
+                    <td className="bg-[#eff6ff]/80 px-2.5 py-1.5" />
                   </tr>
                 ))
               ) : paginatedRows.length === 0 ? (
                 <tr className="border-b border-[#cbd5e1] bg-white">
                   <td
-                    colSpan={6}
+                    colSpan={8}
                     className="px-4 py-10 text-center text-[12px] text-[#64748b]"
                   >
                     No outstanding customer balances match your selection.
@@ -557,10 +655,16 @@ export function OutstandingCustomerModule() {
                       {row.mobileNo2 || ""}
                     </td>
                     <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/85 px-2.5 py-1 text-right text-[12px] font-medium tabular-nums text-[#047857]">
-                      {row.jama > 0 ? row.jama.toFixed(2) : ""}
+                      {row.cashJama > 0 ? row.cashJama.toFixed(2) : ""}
                     </td>
-                    <td className="bg-[#cdfaf8]/85 px-2.5 py-1 text-right text-[12px] font-medium tabular-nums text-[#0f172a]">
-                      {row.kharchu > 0 ? row.kharchu.toFixed(2) : ""}
+                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/85 px-2.5 py-1 text-right text-[12px] font-medium tabular-nums text-[#0f172a]">
+                      {row.cashKharchu > 0 ? row.cashKharchu.toFixed(2) : ""}
+                    </td>
+                    <td className="border-r border-[#cbd5e1] bg-[#eff6ff]/85 px-2.5 py-1 text-right text-[12px] font-medium tabular-nums text-[#047857]">
+                      {row.receiptJama > 0 ? row.receiptJama.toFixed(2) : ""}
+                    </td>
+                    <td className="bg-[#eff6ff]/85 px-2.5 py-1 text-right text-[12px] font-medium tabular-nums text-[#1e3a8a]">
+                      {row.receiptKharchu > 0 ? row.receiptKharchu.toFixed(2) : ""}
                     </td>
                   </tr>
                 ))
@@ -618,22 +722,44 @@ export function OutstandingCustomerModule() {
             )}
           </div>
 
-          {/* Right Total Summary Boxes matching screenshot */}
-          <div className="ml-auto flex items-center gap-1.5">
-            <span className="mr-1.5 text-[12px] font-medium text-[#b91c1c]">
+          {/* Right Total Summary Boxes for Cash Bills & Receipt Bills */}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <span className="text-[12px] font-medium text-[#b91c1c]">
               &#9658; Total
             </span>
-            <div
-              title="Total Jama"
-              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#047857]"
-            >
-              {totals.jama.toFixed(2)}
+            <div className="flex items-center gap-1">
+              <span className="text-[10.5px] font-medium text-[#0f172a]">
+                Cash:
+              </span>
+              <div
+                title="Total Cash Bills Jama"
+                className="flex h-7 w-26 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[11.5px] font-medium tabular-nums text-[#047857]"
+              >
+                {totals.cashJama.toFixed(2)}
+              </div>
+              <div
+                title="Total Cash Bills Kharchu"
+                className="flex h-7 w-26 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[11.5px] font-medium tabular-nums text-[#0f172a]"
+              >
+                {totals.cashKharchu.toFixed(2)}
+              </div>
             </div>
-            <div
-              title="Total Kharchu"
-              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#0f172a]"
-            >
-              {totals.kharchu.toFixed(2)}
+            <div className="flex items-center gap-1">
+              <span className="text-[10.5px] font-medium text-[#1e3a8a]">
+                Receipt:
+              </span>
+              <div
+                title="Total Receipt Bills Jama"
+                className="flex h-7 w-26 items-center justify-end rounded-xs border border-[#64748b] bg-[#dbeafe] px-2 text-[11.5px] font-medium tabular-nums text-[#047857]"
+              >
+                {totals.receiptJama.toFixed(2)}
+              </div>
+              <div
+                title="Total Receipt Bills Kharchu"
+                className="flex h-7 w-26 items-center justify-end rounded-xs border border-[#64748b] bg-[#dbeafe] px-2 text-[11.5px] font-medium tabular-nums text-[#1e3a8a]"
+              >
+                {totals.receiptKharchu.toFixed(2)}
+              </div>
             </div>
           </div>
         </div>
