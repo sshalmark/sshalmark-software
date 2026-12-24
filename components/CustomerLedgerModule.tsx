@@ -65,11 +65,76 @@ interface LedgerCustomerBill {
   createdAtMs: number;
 }
 
-interface CustomerLedgerFetchResult {
+interface LedgerStreamData {
   entries: RawLedgerEntry[];
   bills: LedgerCustomerBill[];
   totalDiscount: number;
   receiptCount: number;
+}
+
+interface CustomerLedgerFetchResult {
+  receipt: LedgerStreamData;
+  cash: LedgerStreamData;
+}
+
+function computeStatementMetrics(
+  entries: RawLedgerEntry[],
+  fromDate: string,
+  toDate: string,
+  enabled: boolean
+): {
+  openingAmt: number;
+  displayRows: DisplayLedgerRow[];
+  totalJama: number;
+  totalKharchu: number;
+  closingBalance: number;
+} {
+  if (!enabled) {
+    return {
+      openingAmt: 0,
+      displayRows: [],
+      totalJama: 0,
+      totalKharchu: 0,
+      closingBalance: 0,
+    };
+  }
+
+  let opening = 0;
+  const inRange: RawLedgerEntry[] = [];
+
+  for (const entry of entries) {
+    if (fromDate && entry.date < fromDate) {
+      opening += entry.kharchu - entry.jama;
+    } else if (
+      (!fromDate || entry.date >= fromDate) &&
+      (!toDate || entry.date <= toDate)
+    ) {
+      inRange.push(entry);
+    }
+  }
+
+  opening = roundTwo(opening);
+  let running = opening;
+  let jamaSum = 0;
+  let kharchuSum = 0;
+
+  const rows: DisplayLedgerRow[] = inRange.map((entry) => {
+    running = roundTwo(running + entry.kharchu - entry.jama);
+    jamaSum += entry.jama;
+    kharchuSum += entry.kharchu;
+    return {
+      ...entry,
+      balance: running,
+    };
+  });
+
+  return {
+    openingAmt: opening,
+    displayRows: rows,
+    totalJama: roundTwo(jamaSum),
+    totalKharchu: roundTwo(kharchuSum),
+    closingBalance: running,
+  };
 }
 
 function roundTwo(n: number): number {
@@ -266,6 +331,7 @@ async function fetchCustomerLedgerData(
 
     for (const docSnap of cbSnap.docs) {
       const d = docSnap.data();
+      if (Boolean(d.cancelled)) continue;
       const finalAmt = roundTwo(Number(d.finalAmount ?? 0));
       const paidOnBill = roundTwo(
         Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0)
@@ -333,7 +399,7 @@ async function fetchCustomerLedgerData(
       const d = docSnap.data();
       const discount = roundTwo(Number(d.discount ?? 0));
       const amount = roundTwo(
-        Number(d.amount ?? d.paidCash ?? 0) + discount
+        Number(d.paidCash ?? d.amount ?? 0) + discount
       );
       const desc = String(d.description ?? d.narration ?? "").trim();
       receiptPool += amount;
@@ -342,8 +408,8 @@ async function fetchCustomerLedgerData(
 
       entries.push({
         id: `cr-${docSnap.id}`,
-        date: String(d.receiptDate ?? d.entryDate ?? ""),
-        entryNo: String(d.receiptNo ?? d.entryNo ?? ""),
+        date: String(d.entryDate ?? d.receiptDate ?? ""),
+        entryNo: String(d.entryNo ?? d.receiptNo ?? ""),
         particulars: desc ? `Cash Receipt · ${desc}` : "Cash Receipt",
         jama: amount,
         kharchu: 0,
@@ -357,14 +423,22 @@ async function fetchCustomerLedgerData(
     });
 
     return {
-      entries,
-      bills: allocateCustomerBillsFifo(rawBills, receiptPool),
-      totalDiscount: roundTwo(totalDiscount),
-      receiptCount,
+      cash: {
+        entries,
+        bills: allocateCustomerBillsFifo(rawBills, receiptPool),
+        totalDiscount: roundTwo(totalDiscount),
+        receiptCount,
+      },
+      receipt: {
+        entries: [],
+        bills: [],
+        totalDiscount: 0,
+        receiptCount: 0,
+      },
     };
   }
 
-  const [hbSnap, tcSnap, cbSnap, rcSnap, opSnap] = await Promise.all([
+  const [hbSnap, tcSnap, cbSnap, rcSnap, crSnap, opSnap] = await Promise.all([
     serverGetDocs(
       toDate
         ? query(
@@ -418,6 +492,19 @@ async function fetchCustomerLedgerData(
       "receipts:ledger"
     ),
     serverGetDocs(
+      toDate
+        ? query(
+            collection(db, "cashReceipts"),
+            where("customerId", "==", customerId),
+            where("entryDate", "<=", toDate)
+          )
+        : query(
+            collection(db, "cashReceipts"),
+            where("customerId", "==", customerId)
+          ),
+      "cashReceipts:ledger"
+    ),
+    serverGetDocs(
       query(
         collection(db, "customerOpenings"),
         where("customerId", "==", customerId)
@@ -426,11 +513,17 @@ async function fetchCustomerLedgerData(
     ),
   ]);
 
-  const entries: RawLedgerEntry[] = [];
-  const rawBills: Parameters<typeof allocateCustomerBillsFifo>[0] = [];
+  const receiptEntries: RawLedgerEntry[] = [];
+  const receiptRawBills: Parameters<typeof allocateCustomerBillsFifo>[0] = [];
   let receiptPool = 0;
-  let totalDiscount = 0;
+  let receiptDiscount = 0;
   let receiptCount = 0;
+
+  const cashEntries: RawLedgerEntry[] = [];
+  const cashRawBills: Parameters<typeof allocateCustomerBillsFifo>[0] = [];
+  let cashPool = 0;
+  let cashDiscount = 0;
+  let cashReceiptCount = 0;
 
   for (const docSnap of opSnap.docs) {
     const d = docSnap.data();
@@ -438,7 +531,7 @@ async function fetchCustomerLedgerData(
     if (toDate && opDate && opDate > toDate) continue;
     const amt = roundTwo(Number(d.amount ?? 0));
     const billType = String(d.billType ?? "Opening").trim();
-    entries.push({
+    const openingEntry: RawLedgerEntry = {
       id: `op-${docSnap.id}`,
       date: opDate,
       entryNo: "OPENING",
@@ -446,18 +539,24 @@ async function fetchCustomerLedgerData(
       jama: 0,
       kharchu: amt,
       createdAtMs: extractCreatedAtMs(d.createdAt),
-    });
+    };
+    if (billType.toUpperCase() === "CASH BILL") {
+      cashEntries.push(openingEntry);
+    } else {
+      receiptEntries.push(openingEntry);
+    }
   }
 
   for (const docSnap of hbSnap.docs) {
     const d = docSnap.data();
+    if (Boolean(d.cancelled)) continue;
     const narration = String(d.narration ?? "").trim();
     const billDate = String(d.billDate ?? "");
     const billNo = String(d.billNo ?? "");
     const netAmount = roundTwo(Number(d.netAmount ?? 0));
     const createdAtMs = extractCreatedAtMs(d.createdAt);
 
-    entries.push({
+    receiptEntries.push({
       id: `hb-${docSnap.id}`,
       date: billDate,
       entryNo: billNo,
@@ -469,7 +568,7 @@ async function fetchCustomerLedgerData(
       createdAtMs,
     });
 
-    rawBills.push({
+    receiptRawBills.push({
       id: `hb-${docSnap.id}`,
       billType: "Hallmarking",
       billNo,
@@ -485,13 +584,14 @@ async function fetchCustomerLedgerData(
 
   for (const docSnap of tcSnap.docs) {
     const d = docSnap.data();
+    if (Boolean(d.cancelled)) continue;
     const narration = String(d.narration ?? "").trim();
     const billDate = String(d.billDate ?? "");
     const billNo = String(d.billNo ?? "");
     const finalAmount = roundTwo(Number(d.finalAmount ?? 0));
     const createdAtMs = extractCreatedAtMs(d.createdAt);
 
-    entries.push({
+    receiptEntries.push({
       id: `tc-${docSnap.id}`,
       date: billDate,
       entryNo: billNo,
@@ -503,7 +603,7 @@ async function fetchCustomerLedgerData(
       createdAtMs,
     });
 
-    rawBills.push({
+    receiptRawBills.push({
       id: `tc-${docSnap.id}`,
       billType: "Test Certificate",
       billNo,
@@ -513,44 +613,6 @@ async function fetchCustomerLedgerData(
       rejectedPcs: 0,
       billAmount: finalAmount,
       directPaid: 0,
-      createdAtMs,
-    });
-  }
-
-  for (const docSnap of cbSnap.docs) {
-    const d = docSnap.data();
-    const finalAmt = roundTwo(Number(d.finalAmount ?? 0));
-    const paidOnBill = roundTwo(
-      Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0)
-    );
-    const paymentType = String(d.paymentType ?? "Cash");
-    const narration = String(d.narration ?? "").trim();
-    const billDate = String(d.billDate ?? "");
-    const billNo = String(d.billNo ?? "");
-    const createdAtMs = extractCreatedAtMs(d.createdAt);
-
-    entries.push({
-      id: `cb-${docSnap.id}`,
-      date: billDate,
-      entryNo: billNo,
-      particulars: narration
-        ? `Cash Bill (${paymentType}) · ${narration}`
-        : `Cash Bill (${paymentType})`,
-      jama: paidOnBill,
-      kharchu: finalAmt,
-      createdAtMs,
-    });
-
-    rawBills.push({
-      id: `cb-${docSnap.id}`,
-      billType: "Cash Bill",
-      billNo,
-      billDate,
-      recWeight: roundTwo(Number(d.totalWeight ?? 0)),
-      recPieces: Math.round(Number(d.noOfItems ?? 0)),
-      rejectedPcs: 0,
-      billAmount: finalAmt,
-      directPaid: paidOnBill,
       createdAtMs,
     });
   }
@@ -568,10 +630,10 @@ async function fetchCustomerLedgerData(
 
     const amt = roundTwo(paidCash + discount);
     receiptPool += amt;
-    totalDiscount += discount;
+    receiptDiscount += discount;
     receiptCount += 1;
 
-    entries.push({
+    receiptEntries.push({
       id: `rc-${docSnap.id}`,
       date: String(d.entryDate ?? ""),
       entryNo: String(d.entryNo ?? ""),
@@ -582,16 +644,87 @@ async function fetchCustomerLedgerData(
     });
   }
 
-  entries.sort((a, b) => {
+  for (const docSnap of cbSnap.docs) {
+    const d = docSnap.data();
+    if (Boolean(d.cancelled)) continue;
+    const finalAmt = roundTwo(Number(d.finalAmount ?? 0));
+    const paidOnBill = roundTwo(
+      Number(d.cashAmount ?? 0) + Number(d.upiAmount ?? 0)
+    );
+    const paymentType = String(d.paymentType ?? "Cash");
+    const narration = String(d.narration ?? "").trim();
+    const billDate = String(d.billDate ?? "");
+    const billNo = String(d.billNo ?? "");
+    const createdAtMs = extractCreatedAtMs(d.createdAt);
+
+    cashEntries.push({
+      id: `cb-${docSnap.id}`,
+      date: billDate,
+      entryNo: billNo,
+      particulars: narration
+        ? `Cash Bill (${paymentType}) · ${narration}`
+        : `Cash Bill (${paymentType})`,
+      jama: paidOnBill,
+      kharchu: finalAmt,
+      createdAtMs,
+    });
+
+    cashRawBills.push({
+      id: `cb-${docSnap.id}`,
+      billType: "Cash Bill",
+      billNo,
+      billDate,
+      recWeight: roundTwo(Number(d.totalWeight ?? 0)),
+      recPieces: Math.round(Number(d.noOfItems ?? 0)),
+      rejectedPcs: 0,
+      billAmount: finalAmt,
+      directPaid: paidOnBill,
+      createdAtMs,
+    });
+  }
+
+  for (const docSnap of crSnap.docs) {
+    const d = docSnap.data();
+    const discount = roundTwo(Number(d.discount ?? 0));
+    const amount = roundTwo(
+      Number(d.paidCash ?? d.amount ?? 0) + discount
+    );
+    const desc = String(d.description ?? d.narration ?? "").trim();
+    cashPool += amount;
+    cashDiscount += discount;
+    cashReceiptCount += 1;
+
+    cashEntries.push({
+      id: `cr-${docSnap.id}`,
+      date: String(d.entryDate ?? d.receiptDate ?? ""),
+      entryNo: String(d.entryNo ?? d.receiptNo ?? ""),
+      particulars: desc ? `Cash Receipt · ${desc}` : "Cash Receipt",
+      jama: amount,
+      kharchu: 0,
+      createdAtMs: extractCreatedAtMs(d.createdAt),
+    });
+  }
+
+  const sortAsc = (a: RawLedgerEntry, b: RawLedgerEntry) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
     return a.createdAtMs - b.createdAtMs;
-  });
+  };
+  receiptEntries.sort(sortAsc);
+  cashEntries.sort(sortAsc);
 
   return {
-    entries,
-    bills: allocateCustomerBillsFifo(rawBills, receiptPool),
-    totalDiscount: roundTwo(totalDiscount),
-    receiptCount,
+    receipt: {
+      entries: receiptEntries,
+      bills: allocateCustomerBillsFifo(receiptRawBills, receiptPool),
+      totalDiscount: roundTwo(receiptDiscount),
+      receiptCount,
+    },
+    cash: {
+      entries: cashEntries,
+      bills: allocateCustomerBillsFifo(cashRawBills, cashPool),
+      totalDiscount: roundTwo(cashDiscount),
+      receiptCount: cashReceiptCount,
+    },
   };
 }
 
@@ -615,15 +748,23 @@ export function CustomerLedgerModule({
   );
   const [ledgerId, setLedgerId] = useState("");
 
-  // Data
+  // Data (separated Receipt Bills vs Cash Bills streams)
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
-  const [rawEntries, setRawEntries] = useState<RawLedgerEntry[]>([]);
-  const [customerBills, setCustomerBills] = useState<LedgerCustomerBill[]>([]);
-  const [totalDiscountAllowed, setTotalDiscountAllowed] = useState(0);
+  const [receiptEntries, setReceiptEntries] = useState<RawLedgerEntry[]>([]);
+  const [receiptBills, setReceiptBills] = useState<LedgerCustomerBill[]>([]);
+  const [receiptDiscount, setReceiptDiscount] = useState(0);
   const [receiptCount, setReceiptCount] = useState(0);
+
+  const [cashEntries, setCashEntries] = useState<RawLedgerEntry[]>([]);
+  const [cashBills, setCashBills] = useState<LedgerCustomerBill[]>([]);
+  const [cashDiscount, setCashDiscount] = useState(0);
+  const [cashReceiptCount, setCashReceiptCount] = useState(0);
+
   const [billStatusFilter, setBillStatusFilter] =
     useState<BillStatusFilter>("All");
-  const [viewTab, setViewTab] = useState<"statement" | "bills">("statement");
+  const [viewTab, setViewTab] = useState<
+    "split" | "receipt" | "cash" | "bills"
+  >(isCashCustomerMode ? "cash" : "split");
   const [isLoadingCustomers, setIsLoadingCustomers] = useState(true);
   const [isLoadingLedger, setIsLoadingLedger] = useState(false);
 
@@ -669,15 +810,23 @@ export function CustomerLedgerModule({
     };
   }, [toast]);
 
+  const clearLedgerStreams = () => {
+    setReceiptEntries([]);
+    setReceiptBills([]);
+    setReceiptDiscount(0);
+    setReceiptCount(0);
+    setCashEntries([]);
+    setCashBills([]);
+    setCashDiscount(0);
+    setCashReceiptCount(0);
+  };
+
   const loadLedgerForCustomer = async (
     selectedCustomerId: string,
     effectiveToDate = toDate
   ) => {
     if (!selectedCustomerId) {
-      setRawEntries([]);
-      setCustomerBills([]);
-      setTotalDiscountAllowed(0);
-      setReceiptCount(0);
+      clearLedgerStreams();
       return;
     }
     setIsLoadingLedger(true);
@@ -687,10 +836,14 @@ export function CustomerLedgerModule({
         mode,
         effectiveToDate
       );
-      setRawEntries(result.entries);
-      setCustomerBills(result.bills);
-      setTotalDiscountAllowed(result.totalDiscount);
-      setReceiptCount(result.receiptCount);
+      setReceiptEntries(result.receipt.entries);
+      setReceiptBills(result.receipt.bills);
+      setReceiptDiscount(result.receipt.totalDiscount);
+      setReceiptCount(result.receipt.receiptCount);
+      setCashEntries(result.cash.entries);
+      setCashBills(result.cash.bills);
+      setCashDiscount(result.cash.totalDiscount);
+      setCashReceiptCount(result.cash.receiptCount);
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : `Failed to load ${pageTitle.toLowerCase()}.`
@@ -707,10 +860,7 @@ export function CustomerLedgerModule({
       const cust = customers.find((c) => c.id === ledgerId);
       if (cust && cust.groupName.toLowerCase() !== resolved.toLowerCase()) {
         setLedgerId("");
-        setRawEntries([]);
-        setCustomerBills([]);
-        setTotalDiscountAllowed(0);
-        setReceiptCount(0);
+        clearLedgerStreams();
       }
     }
   };
@@ -737,10 +887,7 @@ export function CustomerLedgerModule({
     setToDate(getTodayIso());
     setGroupName(isCashCustomerMode ? "All Ledgers" : "Customer");
     setLedgerId("");
-    setRawEntries([]);
-    setCustomerBills([]);
-    setTotalDiscountAllowed(0);
-    setReceiptCount(0);
+    clearLedgerStreams();
     setBillStatusFilter("All");
     toast.info("Ledger filters reset.");
   };
@@ -763,55 +910,29 @@ export function CustomerLedgerModule({
     }));
   }, [customers, groupName]);
 
-  const { openingAmt, displayRows, totalJama, totalKharchu, closingBalance } =
-    useMemo(() => {
-      if (!ledgerId) {
-        return {
-          openingAmt: 0,
-          displayRows: [] as DisplayLedgerRow[],
-          totalJama: 0,
-          totalKharchu: 0,
-          closingBalance: 0,
-        };
-      }
+  const receiptMetrics = useMemo(
+    () =>
+      computeStatementMetrics(
+        receiptEntries,
+        fromDate,
+        toDate,
+        Boolean(ledgerId) && !isCashCustomerMode
+      ),
+    [fromDate, isCashCustomerMode, ledgerId, receiptEntries, toDate]
+  );
 
-      let opening = 0;
-      const inRange: RawLedgerEntry[] = [];
+  const cashMetrics = useMemo(
+    () => computeStatementMetrics(cashEntries, fromDate, toDate, Boolean(ledgerId)),
+    [cashEntries, fromDate, ledgerId, toDate]
+  );
 
-      for (const entry of rawEntries) {
-        if (fromDate && entry.date < fromDate) {
-          opening += entry.kharchu - entry.jama;
-        } else if (
-          (!fromDate || entry.date >= fromDate) &&
-          (!toDate || entry.date <= toDate)
-        ) {
-          inRange.push(entry);
-        }
-      }
+  const combinedBills = useMemo(
+    () => (isCashCustomerMode ? cashBills : [...receiptBills, ...cashBills]),
+    [cashBills, isCashCustomerMode, receiptBills]
+  );
 
-      opening = roundTwo(opening);
-      let running = opening;
-      let jamaSum = 0;
-      let kharchuSum = 0;
-
-      const rows: DisplayLedgerRow[] = inRange.map((entry) => {
-        running = roundTwo(running + entry.kharchu - entry.jama);
-        jamaSum += entry.jama;
-        kharchuSum += entry.kharchu;
-        return {
-          ...entry,
-          balance: running,
-        };
-      });
-
-      return {
-        openingAmt: opening,
-        displayRows: rows,
-        totalJama: roundTwo(jamaSum),
-        totalKharchu: roundTwo(kharchuSum),
-        closingBalance: running,
-      };
-    }, [fromDate, ledgerId, rawEntries, toDate]);
+  const totalDiscountAllowed = roundTwo(receiptDiscount + cashDiscount);
+  const totalPaymentCount = receiptCount + cashReceiptCount;
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === ledgerId) ?? null,
@@ -825,7 +946,7 @@ export function CustomerLedgerModule({
     let paidCount = 0;
     let partialCount = 0;
     let unpaidCount = 0;
-    for (const b of customerBills) {
+    for (const b of combinedBills) {
       billed += b.billAmount;
       paid += b.paidAmount;
       pending += b.pendingAmount;
@@ -841,7 +962,7 @@ export function CustomerLedgerModule({
       partialCount,
       unpaidCount,
     };
-  }, [customerBills]);
+  }, [combinedBills]);
 
   return (
     <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden print:h-auto print:overflow-visible print:bg-white">
@@ -940,17 +1061,24 @@ export function CustomerLedgerModule({
             {formatDateReadable(fromDate)} to {formatDateReadable(toDate)}
           </span>
         </div>
-        <div className="mt-1 flex items-center justify-between text-[11px] text-[#52525b]">
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#52525b]">
           <span>
             {isCashCustomerMode ? "" : `Group: ${groupName} · `}Ledger:{" "}
             {selectedCustomer?.name ?? "—"}
           </span>
-          <span>Opening Amt: {formatBalanceWithTag(openingAmt)}</span>
+          {isCashCustomerMode ? (
+            <span>Opening Amt: {formatBalanceWithTag(cashMetrics.openingAmt)}</span>
+          ) : (
+            <span>
+              Receipt Opening: {formatBalanceWithTag(receiptMetrics.openingAmt)}{" "}
+              · Cash Opening: {formatBalanceWithTag(cashMetrics.openingAmt)}
+            </span>
+          )}
         </div>
       </div>
 
       {/* Centered Single-Viewport ERP Panel */}
-      <div className="mx-auto my-2 flex min-h-0 w-full max-w-[1060px] flex-1 flex-col overflow-hidden border border-[#64748b] bg-white shadow-xs print:my-0 print:max-w-none print:overflow-visible print:border-[#d4d4d8]">
+      <div className="mx-auto my-2 flex min-h-0 w-full max-w-[1180px] flex-1 flex-col overflow-hidden border border-[#64748b] bg-white shadow-xs print:my-0 print:max-w-none print:overflow-visible print:border-[#d4d4d8]">
       {/* Filter & Quick Analytics Strip */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-[#cbd5e1] bg-white px-4 py-2 print:hidden">
         {/* Left Stacked Selectors: Group Name & Ledger Name */}
@@ -1010,24 +1138,39 @@ export function CustomerLedgerModule({
           </div>
         </div>
 
-        {/* Middle: Opening Amt */}
-        <div className="flex items-center gap-2 text-[12px]">
-          <span className="font-medium text-[#171717]">Opening Amt :</span>
-          <span className="min-w-[90px] font-medium tabular-nums text-[#1e3a8a]">
-            {ledgerId ? `₹ ${formatBalanceWithTag(openingAmt)}` : "—"}
-          </span>
-        </div>
+        {/* Middle: Opening & Separate Closing Indicators */}
+        {isCashCustomerMode ? (
+          <div className="flex items-center gap-2 text-[12px]">
+            <span className="font-medium text-[#171717]">Opening Amt :</span>
+            <span className="min-w-[90px] font-medium tabular-nums text-[#1e3a8a]">
+              {ledgerId ? `₹ ${formatBalanceWithTag(cashMetrics.openingAmt)}` : "—"}
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+            <div className="rounded border border-[#bfdbfe] bg-[#eff6ff] px-2.5 py-1 text-[#1e3a8a]">
+              Receipt Bills Bal:{" "}
+              <span className="font-medium tabular-nums">
+                {ledgerId
+                  ? `₹ ${formatBalanceWithTag(receiptMetrics.closingBalance)}`
+                  : "—"}
+              </span>
+            </div>
+            <div className="rounded border border-[#a5f3fc] bg-[#ecfeff] px-2.5 py-1 text-[#155e75]">
+              Cash Bills Bal:{" "}
+              <span className="font-medium tabular-nums">
+                {ledgerId
+                  ? `₹ ${formatBalanceWithTag(cashMetrics.closingBalance)}`
+                  : "—"}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Right: Statement vs Bills & Analytics Switch + Compact Status Counters */}
         <div className="flex flex-wrap items-center gap-2">
           {ledgerId && (
             <div className="hidden items-center gap-1.5 text-[11px] xl:flex">
-              <span className="rounded border border-[#e2e8f0] bg-[#f8fafc] px-2 py-0.5 text-[#334155]">
-                Billed:{" "}
-                <span className="font-medium text-[#171717]">
-                  ₹{quickBillSummary.billed.toFixed(0)}
-                </span>
-              </span>
               <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[#047857]">
                 Paid ({quickBillSummary.paidCount}): ₹
                 {quickBillSummary.paid.toFixed(0)}
@@ -1040,17 +1183,55 @@ export function CustomerLedgerModule({
           )}
 
           <div className="inline-flex rounded border border-[#cbd5e1] bg-[#f1f5f9] p-0.5 text-[11.5px]">
-            <button
-              type="button"
-              onClick={() => setViewTab("statement")}
-              className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
-                viewTab === "statement"
-                  ? "bg-white font-medium text-[#171717] shadow-2xs"
-                  : "font-normal text-[#64748b] hover:text-[#171717]"
-              }`}
-            >
-              Cash Statement ({displayRows.length})
-            </button>
+            {isCashCustomerMode ? (
+              <button
+                type="button"
+                onClick={() => setViewTab("cash")}
+                className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
+                  viewTab === "cash"
+                    ? "bg-white font-medium text-[#171717] shadow-2xs"
+                    : "font-normal text-[#64748b] hover:text-[#171717]"
+                }`}
+              >
+                Cash Statement ({cashMetrics.displayRows.length})
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setViewTab("split")}
+                  className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
+                    viewTab === "split"
+                      ? "bg-white font-medium text-[#171717] shadow-2xs"
+                      : "font-normal text-[#64748b] hover:text-[#171717]"
+                  }`}
+                >
+                  Separate (Both)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab("receipt")}
+                  className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
+                    viewTab === "receipt"
+                      ? "bg-white font-medium text-[#1e3a8a] shadow-2xs"
+                      : "font-normal text-[#64748b] hover:text-[#171717]"
+                  }`}
+                >
+                  Receipt Bills ({receiptMetrics.displayRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab("cash")}
+                  className={`cursor-pointer rounded-xs px-2.5 py-1 transition-colors ${
+                    viewTab === "cash"
+                      ? "bg-white font-medium text-[#155e75] shadow-2xs"
+                      : "font-normal text-[#64748b] hover:text-[#171717]"
+                  }`}
+                >
+                  Cash Bills ({cashMetrics.displayRows.length})
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setViewTab("bills")}
@@ -1060,7 +1241,7 @@ export function CustomerLedgerModule({
                   : "font-normal text-[#64748b] hover:text-[#171717]"
               }`}
             >
-              Bills &amp; Analytics ({customerBills.length})
+              Bills &amp; Analytics ({combinedBills.length})
             </button>
           </div>
         </div>
@@ -1078,14 +1259,28 @@ export function CustomerLedgerModule({
             ) : (
               <>
                 <CustomerAnalyticsSection
-                  bills={customerBills}
+                  bills={combinedBills}
                   totalDiscount={totalDiscountAllowed}
-                  receiptCount={receiptCount}
-                  closingBalance={closingBalance}
+                  receiptCount={totalPaymentCount}
+                  receiptBalance={receiptMetrics.closingBalance}
+                  cashBalance={cashMetrics.closingBalance}
+                  isCashCustomerMode={isCashCustomerMode}
                   isLoading={isLoadingLedger}
                 />
+                {!isCashCustomerMode && (
+                  <CustomerBillsStatusSection
+                    title="Receipt Bills (Hallmarking & Test Certificate — Paid / Not Paid)"
+                    accentClass="text-[#1e3a8a]"
+                    bills={receiptBills}
+                    statusFilter={billStatusFilter}
+                    onFilterChange={setBillStatusFilter}
+                    isLoading={isLoadingLedger}
+                  />
+                )}
                 <CustomerBillsStatusSection
-                  bills={customerBills}
+                  title="Cash Bills (Paid / Not Paid)"
+                  accentClass="text-[#155e75]"
+                  bills={cashBills}
                   statusFilter={billStatusFilter}
                   onFilterChange={setBillStatusFilter}
                   isLoading={isLoadingLedger}
@@ -1093,192 +1288,369 @@ export function CustomerLedgerModule({
               </>
             )}
           </div>
-        ) : (
-          <div className="min-h-0 flex-1 overflow-auto print:overflow-visible">
-            <table className="w-full min-w-[840px] border-collapse bg-white text-left">
-              <thead className="sticky top-0 z-10">
-                {/* Grouped "Cash" header spanning C.JAMA, C.KHARCHU, BALANCE */}
-                <tr className="bg-white">
-                  <th
-                    colSpan={4}
-                    className="border-b border-[#64748b] bg-white px-3 py-1"
-                  />
-                  <th
-                    colSpan={3}
-                    className="border border-[#64748b] bg-[#cdfaf8] px-3 py-1 text-center text-[12px] font-medium text-[#0f172a]"
-                  >
-                    Cash
-                  </th>
-                </tr>
-
-                {/* Main Sky-Blue Column Headers */}
-                <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[#0f172a]">
-                  <th className="w-14 border-r border-[#94a3b8] px-2 py-1.5 text-[11.5px] font-medium">
-                    SNO
-                  </th>
-                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
-                    DATE
-                  </th>
-                  <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
-                    ENTRY NO
-                  </th>
-                  <th className="min-w-[220px] border-r border-[#94a3b8] px-2.5 py-1.5 text-[11.5px] font-medium">
-                    PARTICULARS
-                  </th>
-                  <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
-                    C.JAMA
-                  </th>
-                  <th className="w-32 border-r border-[#94a3b8] px-2.5 py-1.5 text-right text-[11.5px] font-medium">
-                    C.KHARCHU
-                  </th>
-                  <th className="w-36 px-2.5 py-1.5 text-right text-[11.5px] font-medium">
-                    BALANCE
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {isLoadingLedger ? (
-                  Array.from({ length: 6 }).map((_, idx) => (
-                    <tr
-                      key={`cl-skel-${idx}`}
-                      className="border-b border-[#cbd5e1] bg-white"
-                    >
-                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-1.5 text-[11.5px] text-[#334155]">
-                        {idx + 1}
-                      </td>
-                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
-                        <div className="h-3.5 w-20 rounded bg-[#e2e8f0]" />
-                      </td>
-                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
-                        <div className="h-3.5 w-14 rounded bg-[#e2e8f0]" />
-                      </td>
-                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
-                        <div className="h-3.5 w-40 rounded bg-[#e2e8f0]" />
-                      </td>
-                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-1.5" />
-                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-1.5" />
-                      <td className="bg-[#fef9c3]/80 px-2.5 py-1.5" />
-                    </tr>
-                  ))
-                ) : !ledgerId ? (
-                  <tr className="border-b border-[#64748b] bg-white">
-                    <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2" />
-                    <td
-                      colSpan={3}
-                      className="border-r border-[#cbd5e1] px-3 py-2 text-[12px] text-[#64748b]"
-                    >
-                      Select a Ledger Name above to view chronological debit,
-                      credit, and running balance entries.
-                    </td>
-                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
-                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
-                    <td className="bg-[#fef9c3]/80 px-2.5 py-2" />
-                  </tr>
-                ) : displayRows.length === 0 ? (
-                  <tr className="border-b border-[#64748b] bg-white">
-                    <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2" />
-                    <td
-                      colSpan={3}
-                      className="border-r border-[#cbd5e1] px-3 py-2 text-[12px] text-[#64748b]"
-                    >
-                      No transactions found for{" "}
-                      {selectedCustomer?.name ?? "this customer"} between{" "}
-                      {formatDateReadable(fromDate)} and{" "}
-                      {formatDateReadable(toDate)}.
-                    </td>
-                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
-                    <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-2" />
-                    <td className="bg-[#fef9c3]/80 px-2.5 py-2" />
-                  </tr>
-                ) : (
-                  displayRows.map((row, idx) => (
-                    <tr
-                      key={row.id}
-                      className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
-                    >
-                      <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1.5 text-[12px] text-[#334155]">
-                        {idx + 1}
-                      </td>
-                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#334155]">
-                        {formatDateReadable(row.date)}
-                      </td>
-                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] font-medium text-[#171717]">
-                        {row.entryNo || "—"}
-                      </td>
-                      <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 text-[12px] text-[#171717]">
-                        {row.particulars}
-                      </td>
-                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#047857]">
-                        {row.jama > 0 ? row.jama.toFixed(2) : ""}
-                      </td>
-                      <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/75 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#155e75]">
-                        {row.kharchu > 0 ? row.kharchu.toFixed(2) : ""}
-                      </td>
-                      <td className="bg-[#fef9c3]/85 px-2.5 py-1.5 text-right text-[12px] font-medium tabular-nums text-[#171717]">
-                        {formatBalanceWithTag(row.balance)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+        ) : viewTab === "split" && !isCashCustomerMode ? (
+          <div className="grid min-h-0 flex-1 grid-rows-2 gap-1.5 bg-[#cbd5e1] p-1.5 print:flex print:flex-col print:gap-4 print:bg-white print:p-0">
+            <LedgerStatementTable
+              title="Receipt Bills (Hallmarking / Test Certificate + Receipts)"
+              groupLabel="Receipt Bills"
+              groupHeaderBg="bg-[#dbeafe] text-[#1e3a8a]"
+              headerBg="bg-[#93c5fd]"
+              fromDate={fromDate}
+              toDate={toDate}
+              ledgerId={ledgerId}
+              customerName={selectedCustomer?.name ?? ""}
+              metrics={receiptMetrics}
+              isLoading={isLoadingLedger}
+            />
+            <LedgerStatementTable
+              title="Cash Bills (Cash Bills + Cash Receipts)"
+              groupLabel="Cash Bills"
+              groupHeaderBg="bg-[#cdfaf8] text-[#0f172a]"
+              headerBg="bg-[#8ed3f4]"
+              fromDate={fromDate}
+              toDate={toDate}
+              ledgerId={ledgerId}
+              customerName={selectedCustomer?.name ?? ""}
+              metrics={cashMetrics}
+              isLoading={isLoadingLedger}
+            />
           </div>
+        ) : viewTab === "receipt" && !isCashCustomerMode ? (
+          <LedgerStatementTable
+            title="Receipt Bills (Hallmarking / Test Certificate + Receipts)"
+            groupLabel="Receipt Bills"
+            groupHeaderBg="bg-[#dbeafe] text-[#1e3a8a]"
+            headerBg="bg-[#93c5fd]"
+            fromDate={fromDate}
+            toDate={toDate}
+            ledgerId={ledgerId}
+            customerName={selectedCustomer?.name ?? ""}
+            metrics={receiptMetrics}
+            isLoading={isLoadingLedger}
+          />
+        ) : (
+          <LedgerStatementTable
+            title="Cash Bills (Cash Bills + Cash Receipts)"
+            groupLabel="Cash Bills"
+            groupHeaderBg="bg-[#cdfaf8] text-[#0f172a]"
+            headerBg="bg-[#8ed3f4]"
+            fromDate={fromDate}
+            toDate={toDate}
+            ledgerId={ledgerId}
+            customerName={selectedCustomer?.name ?? ""}
+            metrics={cashMetrics}
+            isLoading={isLoadingLedger}
+          />
         )}
       </div>
 
       {/* Bottom Total & Closing Balance Footer Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 bg-white px-6 py-2 print:border-t print:border-[#d4d4d8]">
-        <div className="flex items-center gap-2 print:hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 bg-white px-5 py-2 print:border-t print:border-[#d4d4d8]">
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex h-7 min-w-[96px] cursor-pointer items-center justify-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[12px] font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0]"
+            className="inline-flex h-7 min-w-[90px] cursor-pointer items-center justify-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-4 text-[12px] font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0]"
           >
             Cancel
           </button>
           <Link
             href={isCashCustomerMode ? "/transactions/cash-receipts" : "/crm/receipt"}
-            className="inline-flex h-7 items-center rounded-sm border border-[#18a957]/40 bg-[#ecfdf5] px-3 text-[11.5px] font-medium text-[#047857] hover:bg-[#d1fae5]"
+            className="inline-flex h-7 items-center rounded-sm border border-[#bfdbfe] bg-[#eff6ff] px-3 text-[11.5px] font-medium text-[#1e3a8a] hover:bg-[#dbeafe]"
           >
             {isCashCustomerMode ? "+ New Cash Receipt" : "+ New Receipt"}
           </Link>
+          {!isCashCustomerMode && (
+            <Link
+              href="/transactions/cash-receipts"
+              className="inline-flex h-7 items-center rounded-sm border border-[#18a957]/40 bg-[#ecfdf5] px-3 text-[11.5px] font-medium text-[#047857] hover:bg-[#d1fae5]"
+            >
+              + New Cash Receipt
+            </Link>
+          )}
         </div>
 
-        <div className="ml-auto flex flex-col gap-1.5">
-          {/* Row 1: ➔ Total : [C.JAMA] [C.KHARCHU] */}
-          <div className="flex items-center gap-2">
-            <span className="w-24 text-right text-[12px] font-medium text-[#b91c1c]">
-              &#10132; Total :
-            </span>
-            <div
-              title="Total C.Jama"
-              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#047857]"
-            >
-              {ledgerId ? totalJama.toFixed(2) : ""}
+        {isCashCustomerMode ? (
+          <div className="ml-auto flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <span className="w-24 text-right text-[12px] font-medium text-[#b91c1c]">
+                &#10132; Total :
+              </span>
+              <div
+                title="Total C.Jama"
+                className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#047857]"
+              >
+                {ledgerId ? cashMetrics.totalJama.toFixed(2) : ""}
+              </div>
+              <div
+                title="Total C.Kharchu"
+                className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#155e75]"
+              >
+                {ledgerId ? cashMetrics.totalKharchu.toFixed(2) : ""}
+              </div>
             </div>
-            <div
-              title="Total C.Kharchu"
-              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-[#cdfaf8] px-2 text-[12px] font-medium tabular-nums text-[#155e75]"
-            >
-              {ledgerId ? totalKharchu.toFixed(2) : ""}
+            <div className="flex items-center gap-2">
+              <span className="w-24 text-right text-[12px] font-medium text-[#b91c1c]">
+                &#10132; Balance :
+              </span>
+              <div
+                title="Closing Balance"
+                className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]"
+              >
+                {ledgerId ? formatBalanceWithTag(cashMetrics.closingBalance) : ""}
+              </div>
             </div>
           </div>
+        ) : (
+          <div className="ml-auto flex flex-wrap items-center gap-4">
+            {/* Receipt Bills Totals */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11.5px] font-medium text-[#1e3a8a]">
+                Receipt Bal:
+              </span>
+              <div
+                title="Receipt Bills Jama"
+                className="flex h-7 w-24 items-center justify-end rounded-xs border border-[#94a3b8] bg-[#eff6ff] px-1.5 text-[11.5px] font-medium tabular-nums text-[#047857]"
+              >
+                {ledgerId ? receiptMetrics.totalJama.toFixed(2) : ""}
+              </div>
+              <div
+                title="Receipt Bills Kharchu"
+                className="flex h-7 w-24 items-center justify-end rounded-xs border border-[#94a3b8] bg-[#eff6ff] px-1.5 text-[11.5px] font-medium tabular-nums text-[#1e3a8a]"
+              >
+                {ledgerId ? receiptMetrics.totalKharchu.toFixed(2) : ""}
+              </div>
+              <div
+                title="Receipt Bills Closing Balance"
+                className="flex h-7 w-28 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12px] font-medium tabular-nums text-[#1e3a8a]"
+              >
+                {ledgerId
+                  ? formatBalanceWithTag(receiptMetrics.closingBalance)
+                  : ""}
+              </div>
+            </div>
 
-          {/* Row 2: ➔ Balance : [Closing Balance] */}
-          <div className="flex items-center gap-2">
-            <span className="w-24 text-right text-[12px] font-medium text-[#b91c1c]">
-              &#10132; Balance :
-            </span>
-            <div
-              title="Closing Balance"
-              className="flex h-7 w-32 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12.5px] font-medium tabular-nums text-[#171717]"
-            >
-              {ledgerId ? formatBalanceWithTag(closingBalance) : ""}
+            {/* Cash Bills Totals */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11.5px] font-medium text-[#155e75]">
+                Cash Bal:
+              </span>
+              <div
+                title="Cash Bills Jama"
+                className="flex h-7 w-24 items-center justify-end rounded-xs border border-[#94a3b8] bg-[#cdfaf8] px-1.5 text-[11.5px] font-medium tabular-nums text-[#047857]"
+              >
+                {ledgerId ? cashMetrics.totalJama.toFixed(2) : ""}
+              </div>
+              <div
+                title="Cash Bills Kharchu"
+                className="flex h-7 w-24 items-center justify-end rounded-xs border border-[#94a3b8] bg-[#cdfaf8] px-1.5 text-[11.5px] font-medium tabular-nums text-[#155e75]"
+              >
+                {ledgerId ? cashMetrics.totalKharchu.toFixed(2) : ""}
+              </div>
+              <div
+                title="Cash Bills Closing Balance"
+                className="flex h-7 w-28 items-center justify-end rounded-xs border border-[#64748b] bg-white px-2 text-[12px] font-medium tabular-nums text-[#155e75]"
+              >
+                {ledgerId ? formatBalanceWithTag(cashMetrics.closingBalance) : ""}
+              </div>
             </div>
           </div>
+        )}
+      </div>
+      </div>
+    </div>
+  );
+}
+
+function LedgerStatementTable({
+  title,
+  groupLabel,
+  groupHeaderBg,
+  headerBg,
+  fromDate,
+  toDate,
+  ledgerId,
+  customerName,
+  metrics,
+  isLoading,
+}: {
+  title: string;
+  groupLabel: string;
+  groupHeaderBg: string;
+  headerBg: string;
+  fromDate: string;
+  toDate: string;
+  ledgerId: string;
+  customerName: string;
+  metrics: {
+    openingAmt: number;
+    displayRows: DisplayLedgerRow[];
+    totalJama: number;
+    totalKharchu: number;
+    closingBalance: number;
+  };
+  isLoading: boolean;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden border border-[#94a3b8] bg-white print:overflow-visible">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#cbd5e1] bg-[#f8fafc] px-3 py-1">
+        <span className="text-[11.5px] font-medium text-[#0f172a]">
+          {title}
+        </span>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#334155]">
+          <span>
+            Opening:{" "}
+            <strong className="font-medium text-[#171717]">
+              {ledgerId ? `₹ ${formatBalanceWithTag(metrics.openingAmt)}` : "—"}
+            </strong>
+          </span>
+          <span>
+            Jama:{" "}
+            <strong className="font-medium text-[#047857]">
+              {ledgerId ? `₹ ${metrics.totalJama.toFixed(2)}` : "—"}
+            </strong>
+          </span>
+          <span>
+            Kharchu:{" "}
+            <strong className="font-medium text-[#155e75]">
+              {ledgerId ? `₹ ${metrics.totalKharchu.toFixed(2)}` : "—"}
+            </strong>
+          </span>
+          <span>
+            Balance:{" "}
+            <strong className="font-medium text-[#1e3a8a]">
+              {ledgerId
+                ? `₹ ${formatBalanceWithTag(metrics.closingBalance)}`
+                : "—"}
+            </strong>
+          </span>
         </div>
       </div>
+
+      <div className="min-h-0 flex-1 overflow-auto bg-[#9ca3af]/35 print:overflow-visible print:bg-white">
+        <table className="w-full min-w-[780px] border-collapse bg-white text-left">
+          <thead className="sticky top-0 z-10">
+            <tr className="bg-white">
+              <th
+                colSpan={4}
+                className="border-b border-[#64748b] bg-white px-3 py-0.5"
+              />
+              <th
+                colSpan={3}
+                className={`border border-[#64748b] px-3 py-0.5 text-center text-[11.5px] font-medium ${groupHeaderBg}`}
+              >
+                {groupLabel}
+              </th>
+            </tr>
+            <tr className={`border-b border-[#64748b] text-[#0f172a] ${headerBg}`}>
+              <th className="w-12 border-r border-[#94a3b8] px-2 py-1 text-[11px] font-medium">
+                SNO
+              </th>
+              <th className="w-26 border-r border-[#94a3b8] px-2.5 py-1 text-[11px] font-medium">
+                DATE
+              </th>
+              <th className="w-26 border-r border-[#94a3b8] px-2.5 py-1 text-[11px] font-medium">
+                ENTRY NO
+              </th>
+              <th className="min-w-[200px] border-r border-[#94a3b8] px-2.5 py-1 text-[11px] font-medium">
+                PARTICULARS
+              </th>
+              <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1 text-right text-[11px] font-medium">
+                C.JAMA
+              </th>
+              <th className="w-28 border-r border-[#94a3b8] px-2.5 py-1 text-right text-[11px] font-medium">
+                C.KHARCHU
+              </th>
+              <th className="w-32 px-2.5 py-1 text-right text-[11px] font-medium">
+                BALANCE
+              </th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {isLoading ? (
+              Array.from({ length: 4 }).map((_, idx) => (
+                <tr
+                  key={`lst-skel-${groupLabel}-${idx}`}
+                  className="border-b border-[#cbd5e1] bg-white"
+                >
+                  <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-1.5 text-[11px] text-[#334155]">
+                    {idx + 1}
+                  </td>
+                  <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                    <div className="h-3 w-16 rounded bg-[#e2e8f0]" />
+                  </td>
+                  <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                    <div className="h-3 w-12 rounded bg-[#e2e8f0]" />
+                  </td>
+                  <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                    <div className="h-3 w-36 rounded bg-[#e2e8f0]" />
+                  </td>
+                  <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/50 px-2.5 py-1.5" />
+                  <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/50 px-2.5 py-1.5" />
+                  <td className="bg-[#fef9c3]/70 px-2.5 py-1.5" />
+                </tr>
+              ))
+            ) : !ledgerId ? (
+              <tr className="border-b border-[#64748b] bg-white">
+                <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2" />
+                <td
+                  colSpan={3}
+                  className="border-r border-[#cbd5e1] px-3 py-2 text-[11.5px] text-[#64748b]"
+                >
+                  Select a Ledger Name above to view {groupLabel.toLowerCase()} transactions.
+                </td>
+                <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/50 px-2.5 py-2" />
+                <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/50 px-2.5 py-2" />
+                <td className="bg-[#fef9c3]/70 px-2.5 py-2" />
+              </tr>
+            ) : metrics.displayRows.length === 0 ? (
+              <tr className="border-b border-[#64748b] bg-white">
+                <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-2" />
+                <td
+                  colSpan={3}
+                  className="border-r border-[#cbd5e1] px-3 py-2 text-[11.5px] text-[#64748b]"
+                >
+                  No {groupLabel.toLowerCase()} entries for{" "}
+                  {customerName || "this customer"} between{" "}
+                  {formatDateReadable(fromDate)} and {formatDateReadable(toDate)}.
+                </td>
+                <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/50 px-2.5 py-2" />
+                <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/50 px-2.5 py-2" />
+                <td className="bg-[#fef9c3]/70 px-2.5 py-2" />
+              </tr>
+            ) : (
+              metrics.displayRows.map((row, idx) => (
+                <tr
+                  key={row.id}
+                  className="border-b border-[#cbd5e1] bg-white transition-colors hover:bg-[#fefce8]"
+                >
+                  <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1 text-[11.5px] text-[#334155]">
+                    {idx + 1}
+                  </td>
+                  <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-[11.5px] text-[#334155]">
+                    {formatDateReadable(row.date)}
+                  </td>
+                  <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-[11.5px] font-medium text-[#171717]">
+                    {row.entryNo || "—"}
+                  </td>
+                  <td className="border-r border-[#cbd5e1] px-2.5 py-1 text-[11.5px] text-[#171717]">
+                    {row.particulars}
+                  </td>
+                  <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#047857]">
+                    {row.jama > 0 ? row.jama.toFixed(2) : ""}
+                  </td>
+                  <td className="border-r border-[#cbd5e1] bg-[#cdfaf8]/70 px-2.5 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#155e75]">
+                    {row.kharchu > 0 ? row.kharchu.toFixed(2) : ""}
+                  </td>
+                  <td className="bg-[#fef9c3]/85 px-2.5 py-1 text-right text-[11.5px] font-medium tabular-nums text-[#171717]">
+                    {formatBalanceWithTag(row.balance)}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
     </div>
   );
@@ -1288,13 +1660,17 @@ function CustomerAnalyticsSection({
   bills,
   totalDiscount,
   receiptCount,
-  closingBalance,
+  receiptBalance,
+  cashBalance,
+  isCashCustomerMode,
   isLoading,
 }: {
   bills: LedgerCustomerBill[];
   totalDiscount: number;
   receiptCount: number;
-  closingBalance: number;
+  receiptBalance: number;
+  cashBalance: number;
+  isCashCustomerMode: boolean;
   isLoading: boolean;
 }) {
   const analytics = useMemo(() => {
@@ -1377,10 +1753,25 @@ function CustomerAnalyticsSection({
         </div>
 
         <span className="text-[11.5px] text-[#6b7280]">
-          Statement Net:{" "}
-          <span className="font-medium text-[#171717]">
-            ₹ {formatBalanceWithTag(closingBalance)}
-          </span>
+          {isCashCustomerMode ? (
+            <>
+              Cash Net:{" "}
+              <span className="font-medium text-[#171717]">
+                ₹ {formatBalanceWithTag(cashBalance)}
+              </span>
+            </>
+          ) : (
+            <>
+              Receipt Net:{" "}
+              <span className="font-medium text-[#1e3a8a]">
+                ₹ {formatBalanceWithTag(receiptBalance)}
+              </span>{" "}
+              · Cash Net:{" "}
+              <span className="font-medium text-[#155e75]">
+                ₹ {formatBalanceWithTag(cashBalance)}
+              </span>
+            </>
+          )}
         </span>
       </div>
 
@@ -1482,11 +1873,15 @@ function CustomerAnalyticsSection({
 }
 
 function CustomerBillsStatusSection({
+  title,
+  accentClass = "text-[#171717]",
   bills,
   statusFilter,
   onFilterChange,
   isLoading,
 }: {
+  title: string;
+  accentClass?: string;
   bills: LedgerCustomerBill[];
   statusFilter: BillStatusFilter;
   onFilterChange: (next: BillStatusFilter) => void;
@@ -1536,8 +1931,8 @@ function CustomerBillsStatusSection({
     <section className="overflow-hidden rounded-lg border border-[#e6e8eb] bg-white print:rounded-none print:border-[#d4d4d8]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e6e8eb] bg-white px-4 py-2.5">
         <div className="flex items-center gap-2">
-          <h2 className="text-[13.5px] font-medium text-[#171717]">
-            Customer Bills Status (Paid / Not Paid)
+          <h2 className={`text-[13.5px] font-medium ${accentClass}`}>
+            {title}
           </h2>
         </div>
 
