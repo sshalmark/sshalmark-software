@@ -23,6 +23,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
+  createWriteBatch,
   serverAddDoc,
   serverDeleteDoc,
   serverGetCount,
@@ -41,6 +42,44 @@ const ConfirmDeleteModal = dynamic(
 );
 
 const PAGE_SIZE = 24;
+const FIRESTORE_BATCH_SIZE = 400;
+
+const PRODUCT_EXCEL_HEADERS = ["Product", "HSN code"] as const;
+
+const SAMPLE_PRODUCT_EXCEL_ROW: Record<
+  (typeof PRODUCT_EXCEL_HEADERS)[number],
+  string
+> = {
+  Product: "Gold Ring 22K",
+  "HSN code": "998346",
+};
+
+function normalizeExcelHeaderKey(rawHeader: string): string {
+  return rawHeader.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function stringifyExcelCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "";
+    return Number.isInteger(value) ? value.toFixed(0) : String(value);
+  }
+  return String(value).trim();
+}
+
+async function downloadProductsWorkbook(
+  rows: Array<Record<(typeof PRODUCT_EXCEL_HEADERS)[number], string>>,
+  filename: string
+): Promise<void> {
+  const XLSX = await import("xlsx");
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: [...PRODUCT_EXCEL_HEADERS],
+  });
+  worksheet["!cols"] = [{ wch: 32 }, { wch: 16 }];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Products");
+  XLSX.writeFile(workbook, filename);
+}
 
 export interface MasterFieldConfig {
   key: string;
@@ -152,12 +191,15 @@ export function MasterCrudModule({
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   const [listFilter, setListFilter] = useState("");
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
   >([null]);
   const isSubmittingRef = useRef(false);
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
 
   useEffect(() => {
@@ -419,6 +461,247 @@ export function MasterCrudModule({
     void navigateToPage(prevPage, cursor);
   };
 
+  const handleDownloadSampleExcel = async () => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can download sample Excel.");
+      return;
+    }
+    try {
+      await downloadProductsWorkbook(
+        [SAMPLE_PRODUCT_EXCEL_ROW],
+        "products-sample.xlsx"
+      );
+      toast.success("Downloaded sample Excel file with 1 dummy product record.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to generate sample Excel."
+      );
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!isSuperAdmin) {
+      toast.error(`Only Super Admin can export ${entityPlural.toLowerCase()}.`);
+      return;
+    }
+    if (isExportingExcel || isImportingExcel) return;
+
+    setIsExportingExcel(true);
+    try {
+      const snap = await serverGetDocs(
+        query(collection(db, collectionName), orderBy("productName", "asc")),
+        `${collectionName}:exportExcel`
+      );
+
+      const exportRows = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          Product: String(d.productName ?? "").trim(),
+          "HSN code": String(d.hsnCode ?? "998346").trim() || "998346",
+        };
+      });
+
+      const today = new Date();
+      const stamp = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(
+        2,
+        "0"
+      )}-${String(today.getDate()).padStart(2, "0")}`;
+      await downloadProductsWorkbook(exportRows, `products-${stamp}.xlsx`);
+
+      toast.success(`Exported ${exportRows.length} products to Excel.`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to export products to Excel."
+      );
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleImportExcelFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    if (!isSuperAdmin) {
+      toast.error(`Only Super Admin can import ${entityPlural.toLowerCase()}.`);
+      return;
+    }
+    if (isImportingExcel || isExportingExcel) return;
+
+    setIsImportingExcel(true);
+    try {
+      const [buffer, XLSX, existingSnap] = await Promise.all([
+        file.arrayBuffer(),
+        import("xlsx"),
+        serverGetDocs(
+          collection(db, collectionName),
+          `${collectionName}:importExisting`
+        ),
+      ]);
+
+      const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        toast.error("Selected Excel file does not contain any sheets.");
+        return;
+      }
+
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[firstSheetName],
+        { defval: "", raw: true }
+      );
+
+      if (rawRows.length === 0) {
+        toast.info("The Excel sheet has no product rows to import.");
+        return;
+      }
+
+      const existingByName = new Map<string, string>();
+      for (const docSnap of existingSnap.docs) {
+        const existingName = String(docSnap.data().productName ?? "")
+          .trim()
+          .toLowerCase();
+        if (existingName && !existingByName.has(existingName)) {
+          existingByName.set(existingName, docSnap.id);
+        }
+      }
+
+      const readRowField = (
+        normalizedRow: Map<string, unknown>,
+        aliases: string[]
+      ): string => {
+        for (const alias of aliases) {
+          if (normalizedRow.has(alias)) {
+            const val = stringifyExcelCell(normalizedRow.get(alias));
+            if (val) return val;
+          }
+        }
+        return "";
+      };
+
+      type CreateOp = {
+        kind: "create";
+        payload: { productName: string; hsnCode: string; createdAt: Timestamp };
+      };
+      type UpdateOp = {
+        kind: "update";
+        id: string;
+        payload: { productName: string; hsnCode: string };
+      };
+      type ImportOp = CreateOp | UpdateOp;
+
+      const ops: ImportOp[] = [];
+      const pendingCreateByName = new Map<string, CreateOp>();
+      const queuedUpdateById = new Map<string, UpdateOp>();
+      let skippedCount = 0;
+      let createdCount = 0;
+      let updatedCount = 0;
+      const baseMs = Date.now();
+      let offsetMs = 0;
+
+      for (const rawRow of rawRows) {
+        const normalizedRow = new Map<string, unknown>();
+        for (const [colKey, colVal] of Object.entries(rawRow)) {
+          const normKey = normalizeExcelHeaderKey(colKey);
+          if (normKey) normalizedRow.set(normKey, colVal);
+        }
+
+        const productName = readRowField(normalizedRow, [
+          "product",
+          "productname",
+          "name",
+          "item",
+          "itemname",
+        ]);
+        if (!productName) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const hsnCode =
+          readRowField(normalizedRow, ["hsncode", "hsn", "hsnno"]) || "998346";
+
+        const nameKey = productName.toLowerCase();
+        const existingId = existingByName.get(nameKey);
+
+        if (existingId) {
+          const queuedOp = queuedUpdateById.get(existingId);
+          if (queuedOp) {
+            queuedOp.payload = { productName, hsnCode };
+          } else {
+            updatedCount += 1;
+            const op: UpdateOp = {
+              kind: "update",
+              id: existingId,
+              payload: { productName, hsnCode },
+            };
+            queuedUpdateById.set(existingId, op);
+            ops.push(op);
+          }
+        } else {
+          const pendingCreate = pendingCreateByName.get(nameKey);
+          if (pendingCreate) {
+            pendingCreate.payload.productName = productName;
+            pendingCreate.payload.hsnCode = hsnCode;
+          } else {
+            createdCount += 1;
+            const op: CreateOp = {
+              kind: "create",
+              payload: {
+                productName,
+                hsnCode,
+                createdAt: Timestamp.fromMillis(baseMs + offsetMs++),
+              },
+            };
+            pendingCreateByName.set(nameKey, op);
+            ops.push(op);
+          }
+        }
+      }
+
+      if (ops.length === 0) {
+        toast.info("No valid product rows (with Product) found in Excel file.");
+        return;
+      }
+
+      const colRef = collection(db, collectionName);
+      for (let i = 0; i < ops.length; i += FIRESTORE_BATCH_SIZE) {
+        const batch = createWriteBatch();
+        const chunk = ops.slice(i, i + FIRESTORE_BATCH_SIZE);
+        for (const op of chunk) {
+          if (op.kind === "create") {
+            batch.set(doc(colRef), op.payload);
+          } else {
+            batch.update(doc(colRef, op.id), op.payload);
+          }
+        }
+        await batch.commit();
+      }
+
+      cursorsRef.current = [null];
+      const fresh = await fetchFirestorePage(collectionName, fields, null, true);
+      setItems(fresh.records);
+      setPageIndex(0);
+      if (fresh.count !== null) {
+        setTotalCount(fresh.count);
+      }
+
+      const skipNote = skippedCount > 0 ? ` (${skippedCount} skipped)` : "";
+      toast.success(
+        `Excel import complete: ${createdCount} added, ${updatedCount} updated${skipNote}.`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to import Excel file."
+      );
+    } finally {
+      setIsImportingExcel(false);
+    }
+  };
+
   const filteredItems = useMemo(() => {
     const term = listFilter.trim().toLowerCase();
     if (!term) return items;
@@ -472,6 +755,41 @@ export function MasterCrudModule({
           >
             Add
           </button>
+          {isSuperAdmin ? (
+            <>
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={(e) => void handleImportExcelFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isImportingExcel || isExportingExcel}
+                onClick={() => void handleDownloadSampleExcel()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#fde68a]/80 bg-[#fffbeb] px-2.5 text-[11.5px] font-medium text-[#b45309] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Sample Excel
+              </button>
+              <button
+                type="button"
+                disabled={isImportingExcel || isExportingExcel}
+                onClick={() => importFileInputRef.current?.click()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#bbf7d0]/60 bg-[#ecfdf5]/95 px-2.5 text-[11.5px] font-medium text-[#047857] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isImportingExcel ? "Importing..." : "Import Excel"}
+              </button>
+              <button
+                type="button"
+                disabled={isExportingExcel || isImportingExcel}
+                onClick={() => void handleExportExcel()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/40 bg-white/95 px-2.5 text-[11.5px] font-medium text-[#1e3a8a] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isExportingExcel ? "Exporting..." : "Export Excel"}
+              </button>
+            </>
+          ) : null}
           <Link
             href="/"
             className="inline-flex h-6.5 items-center rounded border border-white/35 bg-[#f4f4f5] px-3 text-[11.5px] font-medium text-[#27272a] transition-colors hover:bg-white"
