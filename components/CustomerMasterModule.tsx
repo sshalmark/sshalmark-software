@@ -23,6 +23,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
+  createWriteBatch,
   serverAddDoc,
   serverDeleteDoc,
   serverGetCount,
@@ -31,7 +32,6 @@ import {
 } from "@/lib/firestoreServer";
 import { focusNextFormControl } from "@/lib/keyboardNav";
 import { useAuth } from "@/components/AuthProvider";
-import { CloseIcon } from "@/components/Icons";
 import { DeleteActionButton, EditActionButton } from "@/components/ActionButtons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
@@ -43,6 +43,78 @@ const ConfirmDeleteModal = dynamic(
 );
 
 const PAGE_SIZE = 24;
+const FIRESTORE_BATCH_SIZE = 400;
+
+const CUSTOMER_EXCEL_HEADERS = [
+  "GSTIN",
+  "City",
+  "Name",
+  "BIS License",
+  "Address",
+  "State",
+  "District",
+  "Mobile",
+  "Mobile 2",
+  "Expiry Date",
+  "Email",
+  "Fax",
+  "Website",
+  "DOB",
+  "Anniversary",
+] as const;
+
+const CUSTOMER_EXCEL_COL_WIDTHS = [
+  { wch: 18 }, // GSTIN
+  { wch: 16 }, // City
+  { wch: 28 }, // Name
+  { wch: 18 }, // BIS License
+  { wch: 34 }, // Address
+  { wch: 16 }, // State
+  { wch: 16 }, // District
+  { wch: 14 }, // Mobile
+  { wch: 14 }, // Mobile 2
+  { wch: 13 }, // Expiry Date
+  { wch: 24 }, // Email
+  { wch: 14 }, // Fax
+  { wch: 22 }, // Website
+  { wch: 12 }, // DOB
+  { wch: 12 }, // Anniversary
+];
+
+async function downloadCustomersWorkbook(
+  rows: Array<Record<(typeof CUSTOMER_EXCEL_HEADERS)[number], string>>,
+  filename: string
+): Promise<void> {
+  const XLSX = await import("xlsx");
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: [...CUSTOMER_EXCEL_HEADERS],
+  });
+  worksheet["!cols"] = CUSTOMER_EXCEL_COL_WIDTHS;
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Customers");
+  XLSX.writeFile(workbook, filename);
+}
+
+const SAMPLE_CUSTOMER_EXCEL_ROW: Record<
+  (typeof CUSTOMER_EXCEL_HEADERS)[number],
+  string
+> = {
+  GSTIN: "37ABCDE1234F1Z5",
+  City: "Nellore",
+  Name: "Sri Sai Jewellers (Sample)",
+  "BIS License": "HM/C-8123456",
+  Address: "12/45 Main Bazar Road, Chinna Bazar",
+  State: "Andhra Pradesh",
+  District: "Nellore",
+  Mobile: "9876543210",
+  "Mobile 2": "9123456789",
+  "Expiry Date": "2028-12-31",
+  Email: "sample@jewellers.com",
+  Fax: "0861-234567",
+  Website: "https://srisaijewellers.example.com",
+  DOB: "1990-05-15",
+  Anniversary: "2018-11-20",
+};
 
 const CATEGORY_OPTIONS = [
   "Customer",
@@ -81,9 +153,15 @@ interface CustomerFormState {
   mobileNo: string;
   phoneNo: string;
   address: string;
+  district: string;
   state: string;
   gstin: string;
   mobileNo2: string;
+  email: string;
+  fax: string;
+  website: string;
+  dob: string;
+  anniversary: string;
   idProofType: string;
   idProofNumber: string;
   hasExpDate: boolean;
@@ -105,9 +183,15 @@ const INITIAL_FORM_STATE: CustomerFormState = {
   mobileNo: "",
   phoneNo: "",
   address: "",
+  district: "",
   state: "",
   gstin: "",
   mobileNo2: "",
+  email: "",
+  fax: "",
+  website: "",
+  dob: "",
+  anniversary: "",
   idProofType: "Aadhaar Card",
   idProofNumber: "",
   hasExpDate: false,
@@ -136,6 +220,7 @@ function mapDocToCustomer(
   const stationRaw = data.stationType;
   const stationType: StationType =
     stationRaw === "Out Station" ? "Out Station" : "Local";
+  const expDate = typeof data.expDate === "string" ? data.expDate : "";
 
   return {
     id: docSnap.id,
@@ -146,19 +231,97 @@ function mapDocToCustomer(
     mobileNo: typeof data.mobileNo === "string" ? data.mobileNo : "",
     phoneNo: typeof data.phoneNo === "string" ? data.phoneNo : "",
     address: typeof data.address === "string" ? data.address : "",
+    district: typeof data.district === "string" ? data.district : "",
     state: typeof data.state === "string" ? data.state : "",
     gstin: typeof data.gstin === "string" ? data.gstin : "",
     mobileNo2: typeof data.mobileNo2 === "string" ? data.mobileNo2 : "",
+    email: typeof data.email === "string" ? data.email : "",
+    fax: typeof data.fax === "string" ? data.fax : "",
+    website: typeof data.website === "string" ? data.website : "",
+    dob: typeof data.dob === "string" ? data.dob : "",
+    anniversary: typeof data.anniversary === "string" ? data.anniversary : "",
     idProofType:
       typeof data.idProofType === "string" ? data.idProofType : "Aadhaar Card",
     idProofNumber:
       typeof data.idProofNumber === "string" ? data.idProofNumber : "",
-    hasExpDate: Boolean(data.hasExpDate),
-    expDate: typeof data.expDate === "string" ? data.expDate : "",
+    hasExpDate: Boolean(data.hasExpDate || expDate),
+    expDate,
     stationType,
     createdAtMs: extractCreatedAtMs(data.createdAt),
     snapshot: docSnap,
   };
+}
+
+function normalizeExcelHeaderKey(rawHeader: string): string {
+  return rawHeader.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function stringifyExcelCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const y = value.getFullYear();
+    const m = String(value.getMonth() + 1).padStart(2, "0");
+    const d = String(value.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "";
+    return Number.isInteger(value) ? value.toFixed(0) : String(value);
+  }
+  return String(value).trim();
+}
+
+const MONTH_ABBR_MAP: Record<string, string> = {
+  jan: "01",
+  feb: "02",
+  mar: "03",
+  apr: "04",
+  may: "05",
+  jun: "06",
+  jul: "07",
+  aug: "08",
+  sep: "09",
+  oct: "10",
+  nov: "11",
+  dec: "12",
+};
+
+function normalizeExcelDateCell(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const y = value.getFullYear();
+    const m = String(value.getMonth() + 1).padStart(2, "0");
+    const d = String(value.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  const raw = stringifyExcelCell(value);
+  if (!raw) return "";
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+
+  const dmyMatch = raw.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$/);
+  if (dmyMatch) {
+    const day = dmyMatch[1].padStart(2, "0");
+    const month = dmyMatch[2].padStart(2, "0");
+    const year =
+      dmyMatch[3].length === 2 ? `20${dmyMatch[3]}` : dmyMatch[3].padStart(4, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  const dMonYMatch = raw.match(/^(\d{1,2})[/\-\s]([A-Za-z]{3,9})[/\-\s](\d{2,4})$/);
+  if (dMonYMatch) {
+    const month = MONTH_ABBR_MAP[dMonYMatch[2].slice(0, 3).toLowerCase()];
+    if (month) {
+      const day = dMonYMatch[1].padStart(2, "0");
+      const year =
+        dMonYMatch[3].length === 2
+          ? `20${dMonYMatch[3]}`
+          : dMonYMatch[3].padStart(4, "0");
+      return `${year}-${month}-${day}`;
+    }
+  }
+
+  return raw;
 }
 
 async function fetchCustomersPage(
@@ -245,9 +408,9 @@ export function CustomerMasterModule() {
   const [pageIndex, setPageIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
-
-  const [lookupOpen, setLookupOpen] = useState(false);
-  const [lookupFilter, setLookupFilter] = useState("");
+  const [listFilter, setListFilter] = useState("");
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   const cursorsRef = useRef<
     Array<QueryDocumentSnapshot<DocumentData> | Timestamp | null>
@@ -256,6 +419,7 @@ export function CustomerMasterModule() {
   const formRef = useRef<HTMLFormElement>(null);
   const firstFieldRef = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusFirstRef = useRef(false);
 
   useEffect(() => {
@@ -314,7 +478,6 @@ export function CustomerMasterModule() {
 
   const handleAddMode = () => {
     resetForm();
-    setLookupOpen(false);
     firstFieldRef.current?.focus();
   };
 
@@ -346,17 +509,23 @@ export function CustomerMasterModule() {
       mobileNo: record.mobileNo,
       phoneNo: record.phoneNo,
       address: record.address,
+      district: record.district,
       state: record.state,
       gstin: record.gstin,
       mobileNo2: record.mobileNo2,
+      email: record.email,
+      fax: record.fax,
+      website: record.website,
+      dob: record.dob,
+      anniversary: record.anniversary,
       idProofType: record.idProofType || "Aadhaar Card",
       idProofNumber: record.idProofNumber,
       hasExpDate: record.hasExpDate,
       expDate: record.expDate,
       stationType: record.stationType,
     });
-    setLookupOpen(false);
     toast.info(`Editing "${record.name}".`);
+    formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     window.setTimeout(() => firstFieldRef.current?.focus(), 0);
   };
 
@@ -416,9 +585,15 @@ export function CustomerMasterModule() {
       mobileNo: form.mobileNo.trim(),
       phoneNo: form.phoneNo.trim(),
       address: form.address.trim(),
+      district: form.district.trim(),
       state: form.state.trim(),
       gstin: form.gstin.trim().toUpperCase(),
       mobileNo2: form.mobileNo2.trim(),
+      email: form.email.trim(),
+      fax: form.fax.trim(),
+      website: form.website.trim(),
+      dob: form.dob.trim(),
+      anniversary: form.anniversary.trim(),
       idProofType: form.idProofType.trim() || "Aadhaar Card",
       idProofNumber: form.idProofNumber.trim(),
       hasExpDate: form.hasExpDate,
@@ -568,6 +743,339 @@ export function CustomerMasterModule() {
     void navigateToPage(prevPage, cursor);
   };
 
+  const handleDownloadSampleExcel = async () => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can download sample Excel.");
+      return;
+    }
+    try {
+      await downloadCustomersWorkbook(
+        [SAMPLE_CUSTOMER_EXCEL_ROW],
+        "customers-sample.xlsx"
+      );
+      toast.success("Downloaded sample Excel file with 1 dummy customer record.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to generate sample Excel."
+      );
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can export customers.");
+      return;
+    }
+    if (isExportingExcel || isImportingExcel) return;
+
+    setIsExportingExcel(true);
+    try {
+      const snap = await serverGetDocs(
+        query(collection(db, "customers"), orderBy("name", "asc")),
+        "customers:exportExcel"
+      );
+
+      const exportRows = snap.docs.map((d) => {
+        const c = mapDocToCustomer(d);
+        return {
+          GSTIN: c.gstin,
+          City: c.city,
+          Name: c.name,
+          "BIS License": c.bisLicensee,
+          Address: c.address,
+          State: c.state,
+          District: c.district,
+          Mobile: c.mobileNo,
+          "Mobile 2": c.mobileNo2,
+          "Expiry Date": c.expDate,
+          Email: c.email,
+          Fax: c.fax,
+          Website: c.website,
+          DOB: c.dob,
+          Anniversary: c.anniversary,
+        };
+      });
+
+      const today = new Date();
+      const stamp = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(
+        2,
+        "0"
+      )}-${String(today.getDate()).padStart(2, "0")}`;
+      await downloadCustomersWorkbook(exportRows, `customers-${stamp}.xlsx`);
+
+      toast.success(`Exported ${exportRows.length} customers to Excel.`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to export customers to Excel."
+      );
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleImportExcelFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    if (!isSuperAdmin) {
+      toast.error("Only Super Admin can import customers.");
+      return;
+    }
+    if (isImportingExcel || isExportingExcel) return;
+
+    setIsImportingExcel(true);
+    try {
+      const [buffer, XLSX, existingSnap] = await Promise.all([
+        file.arrayBuffer(),
+        import("xlsx"),
+        serverGetDocs(collection(db, "customers"), "customers:importExisting"),
+      ]);
+
+      const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        toast.error("Selected Excel file does not contain any sheets.");
+        return;
+      }
+
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[firstSheetName],
+        { defval: "", raw: true }
+      );
+
+      if (rawRows.length === 0) {
+        toast.info("The Excel sheet has no customer rows to import.");
+        return;
+      }
+
+      const existingByName = new Map<string, string>();
+      for (const docSnap of existingSnap.docs) {
+        const existingName = String(docSnap.data().name ?? "")
+          .trim()
+          .toLowerCase();
+        if (existingName && !existingByName.has(existingName)) {
+          existingByName.set(existingName, docSnap.id);
+        }
+      }
+
+      const readRowField = (
+        normalizedRow: Map<string, unknown>,
+        aliases: string[]
+      ): unknown => {
+        for (const alias of aliases) {
+          if (normalizedRow.has(alias)) {
+            const val = normalizedRow.get(alias);
+            if (val !== undefined && val !== null && String(val).trim() !== "") {
+              return val;
+            }
+          }
+        }
+        return "";
+      };
+
+      type CreateOp = {
+        kind: "create";
+        payload: CustomerFormState & { createdAt: Timestamp };
+      };
+      type UpdateOp = {
+        kind: "update";
+        id: string;
+        payload: Partial<CustomerFormState>;
+      };
+      type ImportOp = CreateOp | UpdateOp;
+
+      const ops: ImportOp[] = [];
+      const pendingCreateByName = new Map<string, CreateOp>();
+      const queuedUpdateById = new Map<string, UpdateOp>();
+      let skippedCount = 0;
+      let createdCount = 0;
+      let updatedCount = 0;
+      const baseMs = Date.now();
+      let offsetMs = 0;
+
+      for (const rawRow of rawRows) {
+        const normalizedRow = new Map<string, unknown>();
+        for (const [colKey, colVal] of Object.entries(rawRow)) {
+          const normKey = normalizeExcelHeaderKey(colKey);
+          if (normKey) normalizedRow.set(normKey, colVal);
+        }
+
+        const name = stringifyExcelCell(
+          readRowField(normalizedRow, ["name", "customername", "partyname"])
+        );
+        if (!name) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const gstin = stringifyExcelCell(
+          readRowField(normalizedRow, ["gstin", "gstno", "gstnumber"])
+        ).toUpperCase();
+        const city = stringifyExcelCell(
+          readRowField(normalizedRow, ["city", "place", "town"])
+        );
+        const bisLicensee = stringifyExcelCell(
+          readRowField(normalizedRow, [
+            "bislicense",
+            "bislicensee",
+            "bislis",
+            "bislicence",
+            "bisno",
+          ])
+        );
+        const address = stringifyExcelCell(
+          readRowField(normalizedRow, ["address", "addr"])
+        );
+        const state = stringifyExcelCell(
+          readRowField(normalizedRow, ["state", "statename"])
+        );
+        const district = stringifyExcelCell(
+          readRowField(normalizedRow, ["district", "dist"])
+        );
+        const mobileNo = stringifyExcelCell(
+          readRowField(normalizedRow, ["mobile", "mobileno", "mob", "mobno"])
+        );
+        const mobileNo2 = stringifyExcelCell(
+          readRowField(normalizedRow, [
+            "mobile2",
+            "mobileno2",
+            "mob2",
+            "altmobile",
+          ])
+        );
+        const expDate = normalizeExcelDateCell(
+          readRowField(normalizedRow, ["expirydate", "expdate", "ed"])
+        );
+        const email = stringifyExcelCell(
+          readRowField(normalizedRow, ["email", "emailid", "mail"])
+        );
+        const fax = stringifyExcelCell(readRowField(normalizedRow, ["fax"]));
+        const website = stringifyExcelCell(
+          readRowField(normalizedRow, ["website", "webs", "web", "url"])
+        );
+        const dob = normalizeExcelDateCell(
+          readRowField(normalizedRow, ["dob", "dateofbirth"])
+        );
+        const anniversary = normalizeExcelDateCell(
+          readRowField(normalizedRow, ["anniversary", "anniversarydate"])
+        );
+
+        const rowFields: Partial<CustomerFormState> = {
+          gstin,
+          city,
+          name,
+          bisLicensee,
+          address,
+          state,
+          district,
+          mobileNo,
+          mobileNo2,
+          expDate,
+          hasExpDate: Boolean(expDate),
+          email,
+          fax,
+          website,
+          dob,
+          anniversary,
+        };
+
+        const nameKey = name.toLowerCase();
+        const existingId = existingByName.get(nameKey);
+
+        if (existingId) {
+          const existingOp = queuedUpdateById.get(existingId);
+          if (existingOp) {
+            existingOp.payload = { ...existingOp.payload, ...rowFields };
+          } else {
+            updatedCount += 1;
+            const op: UpdateOp = {
+              kind: "update",
+              id: existingId,
+              payload: rowFields,
+            };
+            queuedUpdateById.set(existingId, op);
+            ops.push(op);
+          }
+        } else {
+          const pendingCreate = pendingCreateByName.get(nameKey);
+          if (pendingCreate) {
+            pendingCreate.payload = { ...pendingCreate.payload, ...rowFields };
+          } else {
+            createdCount += 1;
+            const createPayload: CustomerFormState & { createdAt: Timestamp } = {
+              category: "Customer",
+              bisLicensee,
+              city,
+              name,
+              mobileNo,
+              phoneNo: "",
+              address,
+              district,
+              state,
+              gstin,
+              mobileNo2,
+              email,
+              fax,
+              website,
+              dob,
+              anniversary,
+              idProofType: "Aadhaar Card",
+              idProofNumber: "",
+              hasExpDate: Boolean(expDate),
+              expDate,
+              stationType: "Local",
+              createdAt: Timestamp.fromMillis(baseMs + offsetMs++),
+            };
+            const op: CreateOp = { kind: "create", payload: createPayload };
+            pendingCreateByName.set(nameKey, op);
+            ops.push(op);
+          }
+        }
+      }
+
+      if (ops.length === 0) {
+        toast.info("No valid customer rows (with Name) found in Excel file.");
+        return;
+      }
+
+      const colRef = collection(db, "customers");
+      for (let i = 0; i < ops.length; i += FIRESTORE_BATCH_SIZE) {
+        const batch = createWriteBatch();
+        const chunk = ops.slice(i, i + FIRESTORE_BATCH_SIZE);
+        for (const op of chunk) {
+          if (op.kind === "create") {
+            batch.set(doc(colRef), op.payload);
+          } else {
+            batch.update(doc(colRef, op.id), op.payload);
+          }
+        }
+        await batch.commit();
+      }
+
+      cursorsRef.current = [null];
+      const fresh = await fetchCustomersPage(null, true);
+      setItems(fresh.records);
+      setPageIndex(0);
+      if (fresh.count !== null) {
+        setTotalCount(fresh.count);
+      }
+
+      const skipNote = skippedCount > 0 ? ` (${skippedCount} skipped)` : "";
+      toast.success(
+        `Excel import complete: ${createdCount} added, ${updatedCount} updated${skipNote}.`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to import Excel file."
+      );
+    } finally {
+      setIsImportingExcel(false);
+    }
+  };
+
   const cityDropdownOptions = useMemo<SelectOption[]>(() => {
     const base = cityItems.map((c) => ({ value: c.cityName, label: c.cityName }));
     if (
@@ -611,18 +1119,22 @@ export function CustomerMasterModule() {
     }));
   }, [form.category]);
 
-  const filteredModalItems = useMemo(() => {
-    const term = lookupFilter.trim().toLowerCase();
+  const filteredListItems = useMemo(() => {
+    const term = listFilter.trim().toLowerCase();
     if (!term) return items;
     return items.filter(
       (row) =>
         row.name.toLowerCase().includes(term) ||
         row.city.toLowerCase().includes(term) ||
+        row.district.toLowerCase().includes(term) ||
+        row.state.toLowerCase().includes(term) ||
         row.mobileNo.toLowerCase().includes(term) ||
+        row.mobileNo2.toLowerCase().includes(term) ||
         row.bisLicensee.toLowerCase().includes(term) ||
-        row.gstin.toLowerCase().includes(term)
+        row.gstin.toLowerCase().includes(term) ||
+        row.email.toLowerCase().includes(term)
     );
-  }, [items, lookupFilter]);
+  }, [items, listFilter]);
 
   const totalItems = totalCount ?? items.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -637,7 +1149,7 @@ export function CustomerMasterModule() {
   const rangeEnd = startSerial + items.length;
 
   return (
-    <div className="flex flex-1 flex-col bg-[#f4f4f6] lg:h-[calc(100vh-48px)] lg:overflow-hidden">
+    <div className="flex min-h-[calc(100vh-48px)] flex-1 flex-col bg-[#f4f4f6]">
       {/* Top Copper Title Bar */}
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3 text-white">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -645,7 +1157,7 @@ export function CustomerMasterModule() {
             CUSTOMER MASTER
           </span>
           <span className="hidden rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px] font-normal text-white/95 sm:inline-block">
-            Total: {totalCount === null ? "..." : totalCount}
+            Total Customers: {totalCount === null ? "..." : totalCount}
           </span>
           {editingId ? (
             <span className="rounded border border-[#fef08a]/60 bg-[#fef08a]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#fef9c3]">
@@ -660,7 +1172,7 @@ export function CustomerMasterModule() {
             disabled={isSaving}
             onClick={handleAddMode}
             className={`inline-flex h-6.5 cursor-pointer items-center rounded border px-3 text-[11.5px] font-medium transition-colors ${
-              !editingId && !lookupOpen
+              !editingId
                 ? "border-[#7dd3fc] bg-white text-[#1e293b] shadow-2xs"
                 : "border-white/30 bg-white/15 text-white hover:bg-white/25"
             }`}
@@ -669,30 +1181,36 @@ export function CustomerMasterModule() {
           </button>
           {isSuperAdmin ? (
             <>
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={(e) => void handleImportExcelFile(e)}
+                className="hidden"
+              />
               <button
                 type="button"
-                disabled={isSaving}
-                onClick={() => setLookupOpen(true)}
-                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                disabled={isImportingExcel || isExportingExcel}
+                onClick={() => void handleDownloadSampleExcel()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#fde68a]/80 bg-[#fffbeb] px-2.5 text-[11.5px] font-medium text-[#b45309] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Modify
+                Sample Excel
               </button>
               <button
                 type="button"
-                disabled={isSaving}
-                onClick={() => {
-                  if (editingId) {
-                    const current = items.find((r) => r.id === editingId);
-                    if (current) {
-                      setDeleteTarget(current);
-                      return;
-                    }
-                  }
-                  setLookupOpen(true);
-                }}
-                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/30 bg-white/15 px-3 text-[11.5px] font-normal text-white transition-colors hover:bg-white/25"
+                disabled={isImportingExcel || isExportingExcel}
+                onClick={() => importFileInputRef.current?.click()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#bbf7d0]/60 bg-[#ecfdf5]/95 px-2.5 text-[11.5px] font-medium text-[#047857] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Delete
+                {isImportingExcel ? "Importing..." : "Import Excel"}
+              </button>
+              <button
+                type="button"
+                disabled={isExportingExcel || isImportingExcel}
+                onClick={() => void handleExportExcel()}
+                className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/40 bg-white/95 px-2.5 text-[11.5px] font-medium text-[#1e3a8a] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isExportingExcel ? "Exporting..." : "Export Excel"}
               </button>
             </>
           ) : null}
@@ -705,14 +1223,15 @@ export function CustomerMasterModule() {
         </div>
       </div>
 
-      {/* Centered Single-Viewport Card */}
-      <div className="flex flex-1 items-center justify-center overflow-y-auto p-3 sm:p-4 lg:overflow-hidden">
-        <form
-          ref={formRef}
-          onSubmit={handleSave}
-          onKeyDown={handleFormKeyDown}
-          className="w-full max-w-[590px] border border-[#71717a] bg-[#fbf7b5] shadow-xs"
-        >
+      {/* Page Content: Customer Form on Top + Full 24-Row Customer List Below (no inner vertical scroll) */}
+      <div className="flex-1 p-3 sm:p-4">
+        <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-4">
+          <form
+            ref={formRef}
+            onSubmit={handleSave}
+            onKeyDown={handleFormKeyDown}
+            className="mx-auto w-full max-w-[780px] border border-[#71717a] bg-[#fbf7b5] shadow-xs"
+          >
           {/* Gray Top Strip - Category */}
           <div className="grid grid-cols-[120px_1fr] items-center gap-2 border-b border-[#9ca3af] bg-[#d4d4d8] px-4 py-1.5 sm:grid-cols-[132px_1fr]">
             <label
@@ -1015,6 +1534,117 @@ export function CustomerMasterModule() {
               </div>
             </div>
 
+            {/* Extra Directory Fields (District, Email, Fax, Website, DOB, Anniversary) */}
+            <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-[#e5de93] pt-2 sm:grid-cols-2">
+              <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+                <label
+                  htmlFor="cust-district"
+                  className="pl-2 text-[11.5px] font-normal text-[#18181b]"
+                >
+                  District
+                </label>
+                <input
+                  id="cust-district"
+                  type="text"
+                  maxLength={80}
+                  value={form.district}
+                  onChange={(e) => updateField("district", e.target.value)}
+                  disabled={isSaving}
+                  className="h-6.5 w-full border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+                />
+              </div>
+
+              <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+                <label
+                  htmlFor="cust-email"
+                  className="pl-2 text-[11.5px] font-normal text-[#18181b]"
+                >
+                  Email
+                </label>
+                <input
+                  id="cust-email"
+                  type="email"
+                  maxLength={120}
+                  value={form.email}
+                  onChange={(e) => updateField("email", e.target.value)}
+                  disabled={isSaving}
+                  className="h-6.5 w-full border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+                />
+              </div>
+
+              <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+                <label
+                  htmlFor="cust-fax"
+                  className="pl-2 text-[11.5px] font-normal text-[#18181b]"
+                >
+                  Fax
+                </label>
+                <input
+                  id="cust-fax"
+                  type="text"
+                  maxLength={30}
+                  value={form.fax}
+                  onChange={(e) => updateField("fax", e.target.value)}
+                  disabled={isSaving}
+                  className="h-6.5 w-full border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+                />
+              </div>
+
+              <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+                <label
+                  htmlFor="cust-website"
+                  className="pl-2 text-[11.5px] font-normal text-[#18181b]"
+                >
+                  Website
+                </label>
+                <input
+                  id="cust-website"
+                  type="text"
+                  maxLength={120}
+                  value={form.website}
+                  onChange={(e) => updateField("website", e.target.value)}
+                  disabled={isSaving}
+                  className="h-6.5 w-full border border-[#a1a1aa] bg-white px-2 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] focus:ring-1 focus:ring-[#0284c7]/25 disabled:bg-[#f4f4f5]"
+                />
+              </div>
+
+              <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+                <label
+                  htmlFor="cust-dob"
+                  className="pl-2 text-[11.5px] font-normal text-[#18181b]"
+                >
+                  DOB
+                </label>
+                <CustomDatePicker
+                  id="cust-dob"
+                  ariaLabel="Date of Birth"
+                  value={form.dob}
+                  onChange={(val) => updateField("dob", val)}
+                  disabled={isSaving}
+                  placeholder="DOB"
+                  compact
+                />
+              </div>
+
+              <div className="grid grid-cols-[100px_1fr] items-center gap-2">
+                <label
+                  htmlFor="cust-anniversary"
+                  className="pl-2 text-[11.5px] font-normal text-[#18181b]"
+                >
+                  Anniversary
+                </label>
+                <CustomDatePicker
+                  id="cust-anniversary"
+                  ariaLabel="Anniversary Date"
+                  value={form.anniversary}
+                  onChange={(val) => updateField("anniversary", val)}
+                  disabled={isSaving}
+                  placeholder="Anniversary"
+                  compact
+                />
+              </div>
+            </div>
+
             {/* Bottom Station Type Box + Blue Action Strip */}
             <div className="flex flex-col items-stretch justify-between gap-3 pt-2 sm:flex-row sm:items-end">
               <div
@@ -1065,48 +1695,34 @@ export function CustomerMasterModule() {
             </div>
           </div>
         </form>
-      </div>
 
-      {/* Modify / Delete Paginated Lookup Modal (limit 24 + count) */}
-      {lookupOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Customer Directory"
-        >
-          <div className="flex max-h-[85vh] w-full max-w-[980px] flex-col border border-[#52525b] bg-white shadow-xl">
-            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
-              <div className="flex items-center gap-2.5">
-                <span className="text-[12.5px] font-medium uppercase">
-                  Customers List — Modify / Delete
+          {/* Bottom Paginated Customers List (limit 24 + Firestore count, ERP register UI) */}
+          <section className="flex flex-col border border-[#64748b] bg-white shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#64748b] bg-[#f4f4f6] px-3.5 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[12.5px] font-medium text-[#0f172a]">
+                  Customers List
+                </h2>
+                <span className="rounded border border-[#bbf7d0] bg-[#ecfdf5] px-2 py-0.5 text-[10.5px] font-medium text-[#047857]">
+                  Total: {totalCount === null ? "..." : totalCount}
                 </span>
-                <span className="rounded border border-white/25 bg-black/15 px-2 py-0.5 text-[10.5px]">
-                  Total: {totalCount === null ? "..." : totalCount} · Latest{" "}
+                <span className="rounded border border-[#cbd5e1] bg-white px-2 py-0.5 text-[10.5px] text-[#475569]">
                   {PAGE_SIZE}/page
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setLookupOpen(false)}
-                aria-label="Close customer list"
-                className="inline-flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
-              >
-                <CloseIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e4e7] bg-[#fafafa] px-3.5 py-2">
-              <input
-                type="text"
-                value={lookupFilter}
-                onChange={(e) => setLookupFilter(e.target.value)}
-                placeholder="Filter current page by Name, City, Mobile, BIS Licensee, GSTIN..."
-                className="h-7 w-full max-w-[360px] rounded border border-[#d4d4d8] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7]"
-              />
-              <span className="text-[11px] text-[#52525b]">
-                Showing {rangeStart}-{rangeEnd} of {totalItems}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={listFilter}
+                  onChange={(e) => setListFilter(e.target.value)}
+                  placeholder="Filter current page (Name, City, State, GSTIN, Mobile...)"
+                  className="h-7 w-full rounded-xs border border-[#94a3b8] bg-white px-2.5 text-[11.5px] text-[#171717] outline-none focus:border-[#0284c7] sm:w-72"
+                />
+                <span className="text-[11px] font-medium text-[#334155]">
+                  Showing {rangeStart}-{rangeEnd} of {totalItems}
+                </span>
+              </div>
             </div>
 
             {fetchError ? (
@@ -1115,100 +1731,185 @@ export function CustomerMasterModule() {
               </div>
             ) : null}
 
-            <div className="flex-1 overflow-auto bg-[#e5e7eb]">
-              <table className="w-full min-w-[760px] border-collapse bg-white text-left">
-                <thead className="sticky top-0 z-10 bg-[#89c9e8] text-[11px] font-medium text-[#0f172a]">
-                  <tr>
-                    <th className="w-12 border-r border-b border-[#64748b] px-2 py-1.5 text-center">
+            <div className="overflow-x-auto bg-white">
+              <table className="w-full min-w-[1420px] border-collapse bg-white text-left">
+                <thead>
+                  <tr className="border-b border-[#64748b] bg-[#8ed3f4] text-[11.5px] font-medium text-[#0f172a]">
+                    <th className="w-12 border-r border-[#94a3b8] px-2 py-1.5 text-center">
                       SNo
                     </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                      Name
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      GSTIN
                     </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                      Category
-                    </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
                       City
                     </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
+                    <th className="min-w-[180px] border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Name
+                    </th>
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      BIS License
+                    </th>
+                    <th className="min-w-[180px] border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Address
+                    </th>
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
                       State
                     </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                      Mobile No
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      District
                     </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                      BIS Licensee
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Mobile
                     </th>
-                    <th className="border-r border-b border-[#64748b] px-2.5 py-1.5">
-                      Station
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Mobile 2
                     </th>
-                    <th className="w-24 border-b border-[#64748b] px-2 py-1.5 text-center">
-                      Actions
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Expiry Date
                     </th>
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Email
+                    </th>
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Fax
+                    </th>
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      Website
+                    </th>
+                    <th className="border-r border-[#94a3b8] px-2.5 py-1.5">
+                      DOB
+                    </th>
+                    <th
+                      className={`px-2.5 py-1.5 ${
+                        isSuperAdmin ? "border-r border-[#94a3b8]" : ""
+                      }`}
+                    >
+                      Anniversary
+                    </th>
+                    {isSuperAdmin && (
+                      <th className="sticky right-0 z-10 w-24 border-l border-[#94a3b8] bg-[#8ed3f4] px-2 py-1.5 text-center shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.16)]">
+                        Action
+                      </th>
+                    )}
                   </tr>
                 </thead>
-                <tbody className="text-[11.5px] text-[#18181b]">
+                <tbody className="text-[11.5px] text-[#171717]">
                   {isLoading ? (
-                    <tr>
-                      <td
-                        colSpan={9}
-                        className="py-10 text-center text-[#6b7280]"
+                    Array.from({ length: 6 }).map((_, idx) => (
+                      <tr
+                        key={`cm-skel-${idx}`}
+                        className="border-b border-[#cbd5e1] bg-white"
                       >
-                        Loading customers...
-                      </td>
-                    </tr>
-                  ) : filteredModalItems.length === 0 ? (
-                    <tr>
+                        <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/40 px-2 py-1.5 text-center text-[#334155]">
+                          {idx + 1}
+                        </td>
+                        {Array.from({ length: 15 }).map((__, colIdx) => (
+                          <td
+                            key={`cm-skel-${idx}-${colIdx}`}
+                            className="border-r border-[#cbd5e1] px-2.5 py-1.5 last:border-r-0"
+                          >
+                            <div className="h-3.5 w-16 rounded bg-[#e2e8f0]" />
+                          </td>
+                        ))}
+                        {isSuperAdmin && (
+                          <td className="sticky right-0 z-10 border-l border-[#cbd5e1] bg-white px-2 py-1.5">
+                            <div className="mx-auto h-3.5 w-12 rounded bg-[#e2e8f0]" />
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  ) : filteredListItems.length === 0 ? (
+                    <tr className="border-b border-[#cbd5e1] bg-white">
                       <td
-                        colSpan={9}
-                        className="py-10 text-center text-[#6b7280]"
+                        colSpan={isSuperAdmin ? 17 : 16}
+                        className="py-10 text-center text-[12px] text-[#64748b]"
                       >
                         No customers found.
                       </td>
                     </tr>
                   ) : (
-                    filteredModalItems.map((row, idx) => (
+                    filteredListItems.map((row, idx) => (
                       <tr
                         key={row.id}
-                        className="border-b border-[#e4e4e7] hover:bg-[#fefce8]"
+                        className={`group border-b border-[#cbd5e1] transition-colors ${
+                          editingId === row.id
+                            ? "bg-[#e0f2fe]"
+                            : "bg-white hover:bg-[#fefce8]"
+                        }`}
                       >
-                        <td className="border-r border-[#e4e4e7] px-2 py-1 text-center text-[#52525b]">
+                        <td className="border-r border-[#cbd5e1] bg-[#8ed3f4]/30 px-2 py-1.5 text-center font-medium text-[#334155]">
                           {startSerial + idx + 1}
                         </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 font-medium">
-                          {row.name}
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 uppercase tabular-nums">
+                          {row.gstin || "—"}
                         </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 text-[#52525b]">
-                          {row.category || "Customer"}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
                           {row.city || "—"}
                         </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
-                          {row.state || "—"}
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 font-medium text-[#171717]">
+                          {row.name}
                         </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1 tabular-nums">
-                          {row.mobileNo || "—"}
-                        </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
                           {row.bisLicensee || "—"}
                         </td>
-                        <td className="border-r border-[#e4e4e7] px-2.5 py-1">
-                          {row.stationType}
+                        <td className="max-w-[220px] truncate border-r border-[#cbd5e1] px-2.5 py-1.5">
+                          {row.address || "—"}
                         </td>
-                        <td className="px-2 py-1">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <EditActionButton
-                              label={`Edit ${row.name}`}
-                              onClick={() => handleStartEdit(row)}
-                            />
-                            <DeleteActionButton
-                              label={`Delete ${row.name}`}
-                              onClick={() => setDeleteTarget(row)}
-                            />
-                          </div>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                          {row.state || "—"}
                         </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                          {row.district || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 tabular-nums">
+                          {row.mobileNo || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 tabular-nums">
+                          {row.mobileNo2 || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 tabular-nums">
+                          {row.expDate || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                          {row.email || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 tabular-nums">
+                          {row.fax || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5">
+                          {row.website || "—"}
+                        </td>
+                        <td className="border-r border-[#cbd5e1] px-2.5 py-1.5 tabular-nums">
+                          {row.dob || "—"}
+                        </td>
+                        <td
+                          className={`border-[#cbd5e1] px-2.5 py-1.5 tabular-nums ${
+                            isSuperAdmin ? "border-r" : ""
+                          }`}
+                        >
+                          {row.anniversary || "—"}
+                        </td>
+                        {isSuperAdmin && (
+                          <td
+                            className={`sticky right-0 z-10 border-l border-[#cbd5e1] px-2 py-1 shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.12)] ${
+                              editingId === row.id
+                                ? "bg-[#e0f2fe]"
+                                : "bg-white group-hover:bg-[#fefce8]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-center gap-1.5">
+                              <EditActionButton
+                                label={`Edit ${row.name}`}
+                                onClick={() => handleStartEdit(row)}
+                              />
+                              <DeleteActionButton
+                                label={`Delete ${row.name}`}
+                                onClick={() => setDeleteTarget(row)}
+                              />
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -1216,16 +1917,16 @@ export function CustomerMasterModule() {
               </table>
             </div>
 
-            <div className="flex shrink-0 items-center justify-between border-t border-[#d4d4d8] bg-[#fafafa] px-3.5 py-2 text-[11.5px]">
-              <span className="text-[#52525b]">
-                Page {pageIndex + 1} of {totalPages}
+            <div className="flex shrink-0 items-center justify-between border-t border-[#64748b] bg-[#f4f4f6] px-3.5 py-2 text-[11.5px]">
+              <span className="font-medium text-[#334155]">
+                Page {pageIndex + 1} of {totalPages} · {totalItems} total customers
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handlePrevPage}
                   disabled={!hasPrevPage}
-                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#d4d4d8] bg-white px-3 text-[#18181b] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex h-7 cursor-pointer items-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-3 font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Previous
                 </button>
@@ -1233,15 +1934,15 @@ export function CustomerMasterModule() {
                   type="button"
                   onClick={handleNextPage}
                   disabled={!hasNextPage}
-                  className="inline-flex h-7 cursor-pointer items-center rounded border border-[#d4d4d8] bg-white px-3 text-[#18181b] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex h-7 cursor-pointer items-center rounded-sm border border-[#94a3b8] bg-gradient-to-b from-[#f8fafc] to-[#e2e8f0] px-3 font-medium text-[#171717] hover:from-white hover:to-[#e2e8f0] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Next
                 </button>
               </div>
             </div>
-          </div>
+          </section>
         </div>
-      ) : null}
+      </div>
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
