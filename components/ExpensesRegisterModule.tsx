@@ -22,6 +22,17 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
+  FIRESTORE_BATCH_SIZE,
+  downloadExcelWorkbook,
+  normalizeExcelDateCell,
+  normalizeExcelHeaderKey,
+  parseExcelNumber,
+  parseTrailingNumber,
+  readExcelCell,
+  stringifyExcelCell,
+} from "@/lib/excelUtils";
+import {
+  createWriteBatch,
   serverDeleteDoc,
   serverGetDocs,
   serverUpdateDoc,
@@ -77,6 +88,45 @@ const DEFAULT_EXPENSE_LEDGERS = [
   "Travel & Conveyance",
   "Misc Expenses",
 ];
+
+const EXPENSE_EXCEL_HEADERS = [
+  "Exp ID",
+  "Date",
+  "Ledger Name",
+  "PP Jama",
+  "PP Karchu",
+  "Cash Jama",
+  "Cash Karchu",
+  "Description",
+  "Paid Type",
+] as const;
+
+const EXPENSE_EXCEL_COL_WIDTHS = [
+  { wch: 10 }, // Exp ID
+  { wch: 14 }, // Date
+  { wch: 26 }, // Ledger Name
+  { wch: 13 }, // PP Jama
+  { wch: 13 }, // PP Karchu
+  { wch: 13 }, // Cash Jama
+  { wch: 13 }, // Cash Karchu
+  { wch: 28 }, // Description
+  { wch: 13 }, // Paid Type
+];
+
+const SAMPLE_EXPENSE_EXCEL_ROW: Record<
+  (typeof EXPENSE_EXCEL_HEADERS)[number],
+  string | number
+> = {
+  "Exp ID": "1",
+  Date: "01-Apr-2026",
+  "Ledger Name": "LJ CREDIT",
+  "PP Jama": 180,
+  "PP Karchu": 0,
+  "Cash Jama": "",
+  "Cash Karchu": "",
+  Description: "",
+  "Paid Type": "PHONEPE",
+};
 
 function roundTwo(n: number): number {
   return Math.round(n * 100) / 100;
@@ -234,6 +284,14 @@ export function ExpensesRegisterModule() {
   const [isDeleting, setIsDeleting] = useState(false);
   const isSubmittingEditRef = useRef(false);
 
+  // Excel import / date-range export state
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportFromDate, setExportFromDate] = useState("");
+  const [exportToDate, setExportToDate] = useState("");
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+
   // Initial load: customers + today's expenses
   useEffect(() => {
     const today = getTodayIso();
@@ -344,6 +402,401 @@ export function ExpensesRegisterModule() {
     setTimeout(() => {
       window.print();
     }, 30);
+  };
+
+  const handleDownloadSampleExcel = async () => {
+    try {
+      await downloadExcelWorkbook({
+        rows: [SAMPLE_EXPENSE_EXCEL_ROW],
+        headers: EXPENSE_EXCEL_HEADERS,
+        colWidths: EXPENSE_EXCEL_COL_WIDTHS,
+        sheetName: "Expenses",
+        filename: "expenses-register-sample.xlsx",
+      });
+      toast.success(
+        "Downloaded sample Excel file with 1 dummy expense record."
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to generate sample Excel."
+      );
+    }
+  };
+
+  const handleOpenExportModal = () => {
+    const today = getTodayIso();
+    setExportFromDate(fromDate || today);
+    setExportToDate(toDate || today);
+    setExportModalOpen(true);
+  };
+
+  const handleConfirmExportExcel = async () => {
+    if (!exportFromDate || !exportToDate) {
+      toast.error("Please select both From Date and To Date.");
+      return;
+    }
+    if (exportFromDate > exportToDate) {
+      toast.error("From Date cannot be later than To Date.");
+      return;
+    }
+    if (isExportingExcel || isImportingExcel) return;
+
+    setIsExportingExcel(true);
+    try {
+      const rows = await fetchExpensesInRange(
+        exportFromDate,
+        exportToDate,
+        customerGroupMap
+      );
+
+      const targetLedger = ledgerFilter.trim().toLowerCase();
+      const filtered = rows.filter((row) => {
+        if (
+          groupName &&
+          groupName !== "All Ledgers" &&
+          row.groupName.toLowerCase() !== groupName.toLowerCase()
+        ) {
+          return false;
+        }
+        if (targetLedger && row.ledgerName.toLowerCase() !== targetLedger) {
+          return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        toast.info(
+          `No journal entries found between ${formatDateReadable(
+            exportFromDate
+          )} and ${formatDateReadable(exportToDate)}.`
+        );
+        return;
+      }
+
+      const exportRows = filtered.map((r) => ({
+        "Exp ID": r.entryNo,
+        Date: formatDateReadable(r.entryDate),
+        "Ledger Name": r.ledgerName,
+        "PP Jama": r.paidType === "PhonePe" ? roundTwo(r.ppJama) : "",
+        "PP Karchu": r.paidType === "PhonePe" ? roundTwo(r.ppKarchu) : "",
+        "Cash Jama": r.paidType === "Cash" ? roundTwo(r.cashJama) : "",
+        "Cash Karchu": r.paidType === "Cash" ? roundTwo(r.cashKharchu) : "",
+        Description: r.description,
+        "Paid Type": r.paidType === "PhonePe" ? "PHONEPE" : "CASH",
+      }));
+
+      await downloadExcelWorkbook({
+        rows: exportRows,
+        headers: EXPENSE_EXCEL_HEADERS,
+        colWidths: EXPENSE_EXCEL_COL_WIDTHS,
+        sheetName: "Expenses",
+        filename: `expenses-register-${exportFromDate}-to-${exportToDate}.xlsx`,
+      });
+
+      setExportModalOpen(false);
+      toast.success(
+        `Exported ${exportRows.length} journal entries (${exportFromDate} to ${exportToDate}).`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to export journal entries to Excel."
+      );
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleImportExcelFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (isImportingExcel || isExportingExcel) return;
+
+    setIsImportingExcel(true);
+    try {
+      const [buffer, XLSX, existingExpSnap] = await Promise.all([
+        file.arrayBuffer(),
+        import("xlsx"),
+        serverGetDocs(
+          collection(db, "expenses"),
+          "expenses:excelImportExisting"
+        ),
+      ]);
+
+      const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        toast.error("Selected Excel file does not contain any sheets.");
+        return;
+      }
+
+      const importedRawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[firstSheetName],
+        { defval: "", raw: true }
+      );
+
+      if (importedRawRows.length === 0) {
+        toast.info("The Excel sheet has no expense rows to import.");
+        return;
+      }
+
+      const existingByKey = new Map<string, string>();
+      let maxSeq = 0;
+      for (const d of existingExpSnap.docs) {
+        const data = d.data();
+        const vNo = String(data.voucherNo ?? data.entryNo ?? "").trim();
+        const vDate = String(data.expenseDate ?? data.entryDate ?? "").trim();
+        const vSeq =
+          typeof data.voucherSequence === "number" &&
+          Number.isFinite(data.voucherSequence)
+            ? data.voucherSequence
+            : parseTrailingNumber(vNo);
+        if (vSeq > maxSeq) maxSeq = vSeq;
+        if (vNo) {
+          existingByKey.set(`${vNo.toLowerCase()}::${vDate}`, d.id);
+        }
+      }
+
+      type ImportOp =
+        | { kind: "create"; payload: Record<string, unknown> }
+        | { kind: "update"; id: string; payload: Record<string, unknown> };
+
+      const ops: ImportOp[] = [];
+      const pendingCreateByKey = new Map<
+        string,
+        { payload: Record<string, unknown> }
+      >();
+      const queuedUpdateById = new Map<
+        string,
+        { payload: Record<string, unknown> }
+      >();
+
+      let skippedCount = 0;
+      let createdCount = 0;
+      let updatedCount = 0;
+
+      const baseMs = Date.now();
+      let offsetMs = 0;
+      const fallbackDate = getTodayIso();
+
+      for (const rawRow of importedRawRows) {
+        const normalizedRow = new Map<string, unknown>();
+        for (const [colKey, colVal] of Object.entries(rawRow)) {
+          const normKey = normalizeExcelHeaderKey(colKey);
+          if (normKey) normalizedRow.set(normKey, colVal);
+        }
+
+        const expIdRaw = stringifyExcelCell(
+          readExcelCell(normalizedRow, [
+            "expid",
+            "entryno",
+            "voucherno",
+            "id",
+            "sno",
+          ])
+        );
+        const ledgerName = stringifyExcelCell(
+          readExcelCell(normalizedRow, [
+            "ledgername",
+            "expensename",
+            "particulars",
+            "ledger",
+            "name",
+          ])
+        );
+
+        const ppJama = roundTwo(
+          Math.max(
+            0,
+            parseExcelNumber(
+              readExcelCell(normalizedRow, ["ppjama", "upijama", "phonepejama"])
+            )
+          )
+        );
+        const ppKarchu = roundTwo(
+          Math.max(
+            0,
+            parseExcelNumber(
+              readExcelCell(normalizedRow, [
+                "ppkarchu",
+                "ppkharchu",
+                "upikarchu",
+                "upikharchu",
+                "phonepekarchu",
+              ])
+            )
+          )
+        );
+        const cashJama = roundTwo(
+          Math.max(
+            0,
+            parseExcelNumber(readExcelCell(normalizedRow, ["cashjama"]))
+          )
+        );
+        const cashKarchu = roundTwo(
+          Math.max(
+            0,
+            parseExcelNumber(
+              readExcelCell(normalizedRow, ["cashkarchu", "cashkharchu"])
+            )
+          )
+        );
+
+        if (
+          !ledgerName &&
+          ppJama === 0 &&
+          ppKarchu === 0 &&
+          cashJama === 0 &&
+          cashKarchu === 0
+        ) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const expenseDate =
+          normalizeExcelDateCell(
+            readExcelCell(normalizedRow, ["date", "expensedate", "entrydate"])
+          ) || fallbackDate;
+
+        const paidTypeRaw = stringifyExcelCell(
+          readExcelCell(normalizedRow, ["paidtype", "paymentmode", "mode"])
+        ).toLowerCase();
+
+        const isPhonePeMode = paidTypeRaw
+          ? paidTypeRaw.includes("phonepe") ||
+            paidTypeRaw.includes("upi") ||
+            paidTypeRaw === "pp" ||
+            paidTypeRaw.includes("gpay")
+          : ppJama > 0 || ppKarchu > 0;
+
+        const paymentMode: "Cash" | "PhonePe" = isPhonePeMode
+          ? "PhonePe"
+          : "Cash";
+
+        const creditAmount = isPhonePeMode
+          ? ppJama > 0
+            ? ppJama
+            : cashJama
+          : cashJama > 0
+            ? cashJama
+            : ppJama;
+        const debitAmount = isPhonePeMode
+          ? ppKarchu > 0
+            ? ppKarchu
+            : cashKarchu
+          : cashKarchu > 0
+            ? cashKarchu
+            : ppKarchu;
+
+        const description = stringifyExcelCell(
+          readExcelCell(normalizedRow, ["description", "narration", "remarks"])
+        );
+
+        const parsedSeq = parseTrailingNumber(expIdRaw);
+        const nextSeq = parsedSeq > 0 ? parsedSeq : maxSeq + 1;
+        if (nextSeq > maxSeq) maxSeq = nextSeq;
+        const voucherNo = expIdRaw || String(nextSeq);
+        const effectiveLedger = ledgerName || "Misc Expenses";
+        const amountVal = debitAmount > 0 ? debitAmount : creditAmount;
+        const entryType = debitAmount >= creditAmount && debitAmount > 0 ? "debit" : "credit";
+
+        const basePayload: Record<string, unknown> = {
+          voucherSequence: nextSeq,
+          voucherNo,
+          entryNo: voucherNo,
+          expenseDate,
+          entryDate: expenseDate,
+          ledgerName: effectiveLedger,
+          expenseName: effectiveLedger,
+          particulars: effectiveLedger,
+          paymentMode,
+          debitAmount,
+          creditAmount,
+          amount: amountVal,
+          entryType,
+          narration: description,
+          description,
+          updatedAt: Timestamp.now(),
+        };
+
+        const dedupeKey = `${voucherNo.toLowerCase()}::${expenseDate}`;
+        const existingId = expIdRaw ? existingByKey.get(dedupeKey) : undefined;
+
+        if (existingId) {
+          const queued = queuedUpdateById.get(existingId);
+          if (queued) {
+            queued.payload = { ...queued.payload, ...basePayload };
+          } else {
+            updatedCount += 1;
+            const op: ImportOp = {
+              kind: "update",
+              id: existingId,
+              payload: basePayload,
+            };
+            queuedUpdateById.set(existingId, op);
+            ops.push(op);
+          }
+        } else {
+          const pendingCreate = expIdRaw
+            ? pendingCreateByKey.get(dedupeKey)
+            : undefined;
+          if (pendingCreate) {
+            pendingCreate.payload = { ...pendingCreate.payload, ...basePayload };
+          } else {
+            createdCount += 1;
+            const op: ImportOp = {
+              kind: "create",
+              payload: {
+                ...basePayload,
+                createdAt: Timestamp.fromMillis(baseMs + offsetMs++),
+              },
+            };
+            if (expIdRaw) {
+              pendingCreateByKey.set(dedupeKey, op);
+            }
+            ops.push(op);
+          }
+        }
+      }
+
+      if (ops.length === 0) {
+        toast.info("No valid expense rows found in the selected Excel file.");
+        return;
+      }
+
+      const colRef = collection(db, "expenses");
+      for (let i = 0; i < ops.length; i += FIRESTORE_BATCH_SIZE) {
+        const batch = createWriteBatch();
+        const chunk = ops.slice(i, i + FIRESTORE_BATCH_SIZE);
+        for (const op of chunk) {
+          if (op.kind === "create") {
+            batch.set(doc(colRef), op.payload);
+          } else {
+            batch.update(doc(colRef, op.id), op.payload);
+          }
+        }
+        await batch.commit();
+      }
+
+      await loadRange(fromDate, toDate);
+
+      const skipNote = skippedCount > 0 ? ` (${skippedCount} skipped)` : "";
+      toast.success(
+        `Excel import complete: ${createdCount} added, ${updatedCount} updated${skipNote}.`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to import Expenses from Excel."
+      );
+    } finally {
+      setIsImportingExcel(false);
+    }
   };
 
   useEffect(() => {
@@ -653,6 +1106,37 @@ export function ExpensesRegisterModule() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <input
+            ref={importFileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(e) => void handleImportExcelFile(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => void handleDownloadSampleExcel()}
+            disabled={isImportingExcel || isExportingExcel}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#fde68a]/80 bg-[#fffbeb] px-2.5 text-[11px] font-medium text-[#b45309] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Sample Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => importFileInputRef.current?.click()}
+            disabled={isImportingExcel || isExportingExcel}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#bbf7d0]/70 bg-[#ecfdf5] px-2.5 text-[11px] font-medium text-[#047857] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isImportingExcel ? "Importing..." : "Import Excel"}
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenExportModal}
+            disabled={isExportingExcel || isImportingExcel}
+            className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/40 bg-white/95 px-2.5 text-[11px] font-medium text-[#1e3a8a] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isExportingExcel ? "Exporting..." : "Export Excel"}
+          </button>
           <button
             type="button"
             onClick={() => void loadRange(fromDate, toDate)}
@@ -1233,6 +1717,93 @@ export function ExpensesRegisterModule() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Export Excel Date Range Modal */}
+      {exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Expenses Register to Excel"
+          onClick={() => {
+            if (!isExportingExcel) setExportModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm overflow-visible rounded border border-[#52525b] bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex h-9 items-center justify-between rounded-t border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
+              <span className="text-[12.5px] font-medium uppercase">
+                Export Expenses (Excel)
+              </span>
+              <button
+                type="button"
+                disabled={isExportingExcel}
+                onClick={() => setExportModalOpen(false)}
+                aria-label="Close export modal"
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4 text-[12px]">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="jer-export-from"
+                    className="font-medium text-[#1e3a8a]"
+                  >
+                    From Date
+                  </label>
+                  <CustomDatePicker
+                    id="jer-export-from"
+                    ariaLabel="Export From Date"
+                    value={exportFromDate}
+                    onChange={setExportFromDate}
+                    compact
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="jer-export-to"
+                    className="font-medium text-[#1e3a8a]"
+                  >
+                    To Date
+                  </label>
+                  <CustomDatePicker
+                    id="jer-export-to"
+                    ariaLabel="Export To Date"
+                    value={exportToDate}
+                    onChange={setExportToDate}
+                    compact
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 rounded-b border-t border-[#d4d4d8] bg-[#f4f4f6] px-4 py-2.5">
+              <button
+                type="button"
+                disabled={isExportingExcel}
+                onClick={() => setExportModalOpen(false)}
+                className="inline-flex h-7.5 cursor-pointer items-center rounded border border-[#94a3b8] bg-white px-3 text-[11.5px] font-medium text-[#171717] hover:bg-[#f8fafc] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isExportingExcel}
+                onClick={() => void handleConfirmExportExcel()}
+                className="inline-flex h-7.5 cursor-pointer items-center rounded border border-[#14904a] bg-[#18a957] px-3.5 text-[11.5px] font-medium text-white hover:bg-[#14904a] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isExportingExcel ? "Exporting..." : "Download Excel"}
+              </button>
+            </div>
           </div>
         </div>
       )}
