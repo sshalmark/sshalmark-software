@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   collection,
+  doc,
   orderBy,
   query,
   Timestamp,
@@ -13,11 +14,81 @@ import {
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { serverGetDocs } from "@/lib/firestoreServer";
-import { PrintIcon } from "@/components/Icons";
+import {
+  FIRESTORE_BATCH_SIZE,
+  downloadExcelWorkbook,
+  normalizeExcelDateCell,
+  normalizeExcelHeaderKey,
+  parseExcelNumber,
+  parseTrailingNumber,
+  readExcelCell,
+  stringifyExcelCell,
+} from "@/lib/excelUtils";
+import { createWriteBatch, serverGetDocs } from "@/lib/firestoreServer";
+import { amountToIndianWords } from "@/lib/numberToWords";
+import { CloseIcon, PrintIcon } from "@/components/Icons";
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect";
 import { CustomDatePicker } from "@/components/CustomDatePicker";
 import { useToast } from "@/components/ToastProvider";
+
+const CASH_BILL_EXCEL_HEADERS = [
+  "Bill No",
+  "Bill Date",
+  "Name of the Licensee",
+  "Mobile No",
+  "Gross Amt",
+  "Discount",
+  "Amount",
+  "Status",
+  "User",
+  "Cancelled Reason",
+] as const;
+
+const CASH_BILL_EXCEL_COL_WIDTHS = [
+  { wch: 14 }, // Bill No
+  { wch: 13 }, // Bill Date
+  { wch: 28 }, // Name of the Licensee
+  { wch: 15 }, // Mobile No
+  { wch: 13 }, // Gross Amt
+  { wch: 12 }, // Discount
+  { wch: 13 }, // Amount
+  { wch: 12 }, // Status
+  { wch: 14 }, // User
+  { wch: 24 }, // Cancelled Reason
+];
+
+const SAMPLE_CASH_BILL_EXCEL_ROW: Record<
+  (typeof CASH_BILL_EXCEL_HEADERS)[number],
+  string | number
+> = {
+  "Bill No": "0420261",
+  "Bill Date": "2026-04-01",
+  "Name of the Licensee": "Sri Sai Jewellers (Sample)",
+  "Mobile No": "9876543210",
+  "Gross Amt": 500,
+  Discount: 50,
+  Amount: 450,
+  Status: "Cash",
+  User: "Admin",
+  "Cancelled Reason": "",
+};
+
+function getMonthYearKey(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})/.exec(isoDate);
+  if (match) return `${match[2]}${match[1]}`;
+  const now = new Date();
+  return `${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}`;
+}
+
+function resolveBillSequence(billNo: string, monthKey: string, fallbackSeq: number): number {
+  const trimmed = billNo.trim();
+  if (trimmed.startsWith(monthKey) && trimmed.length > monthKey.length) {
+    const tail = Number(trimmed.slice(monthKey.length));
+    if (Number.isFinite(tail) && tail > 0) return tail;
+  }
+  const trailing = parseTrailingNumber(trimmed);
+  return trailing > 0 ? trailing : fallbackSeq;
+}
 
 interface CustomerOption {
   id: string;
@@ -158,6 +229,15 @@ export function CashBillRegisterModule() {
   const [isLoading, setIsLoading] = useState(true);
   const [isFetchingRange, setIsFetchingRange] = useState(false);
 
+  // Excel import / date-range export state
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportFromDate, setExportFromDate] = useState("");
+  const [exportToDate, setExportToDate] = useState("");
+  const [exportIncludeCancelled, setExportIncludeCancelled] = useState(true);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+
   // Initial load: customers + userAccounts + today's cash bills
   useEffect(() => {
     const today = getTodayIso();
@@ -282,6 +362,456 @@ export function CashBillRegisterModule() {
     setSelectedOperator("");
     void loadRange(today, today, "", "");
     toast.info("Filters reset to today.");
+  };
+
+  const handleDownloadSampleExcel = async () => {
+    try {
+      await downloadExcelWorkbook({
+        rows: [SAMPLE_CASH_BILL_EXCEL_ROW],
+        headers: CASH_BILL_EXCEL_HEADERS,
+        colWidths: CASH_BILL_EXCEL_COL_WIDTHS,
+        sheetName: "Cash Bills",
+        filename: "cash-bills-sample.xlsx",
+      });
+      toast.success(
+        "Downloaded sample Excel file with 1 dummy cash bill record."
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to generate sample Excel."
+      );
+    }
+  };
+
+  const handleOpenExportModal = () => {
+    const today = getTodayIso();
+    setExportFromDate(fromDate || today);
+    setExportToDate(toDate || today);
+    setExportIncludeCancelled(withCancelledBills);
+    setExportModalOpen(true);
+  };
+
+  const handleConfirmExportExcel = async () => {
+    if (!exportFromDate || !exportToDate) {
+      toast.error("Please select both From Date and To Date.");
+      return;
+    }
+    if (exportFromDate > exportToDate) {
+      toast.error("From Date cannot be later than To Date.");
+      return;
+    }
+    if (isExportingExcel || isImportingExcel) return;
+
+    setIsExportingExcel(true);
+    try {
+      const rows = await fetchCashBillsInRange(
+        exportFromDate,
+        exportToDate,
+        selectedCustomerId,
+        selectedBillType
+      );
+
+      const filtered = rows.filter((row) => {
+        if (!exportIncludeCancelled && row.cancelled) return false;
+        if (
+          selectedOperator &&
+          row.user.toLowerCase() !== selectedOperator.toLowerCase()
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        toast.info(
+          `No cash bills found between ${formatDateReadable(
+            exportFromDate
+          )} and ${formatDateReadable(exportToDate)}.`
+        );
+        return;
+      }
+
+      const exportRows = filtered.map((r) => ({
+        "Bill No": r.billNo,
+        "Bill Date": r.billDate,
+        "Name of the Licensee": r.licenseeName,
+        "Mobile No": r.mobileNo,
+        "Gross Amt": roundTwo(r.grossAmt),
+        Discount: roundTwo(r.discount),
+        Amount: roundTwo(r.amount),
+        Status: r.status,
+        User: r.user,
+        "Cancelled Reason": r.cancelReason || (r.cancelled ? "Cancelled" : ""),
+      }));
+
+      await downloadExcelWorkbook({
+        rows: exportRows,
+        headers: CASH_BILL_EXCEL_HEADERS,
+        colWidths: CASH_BILL_EXCEL_COL_WIDTHS,
+        sheetName: "Cash Bills",
+        filename: `cash-bills-${exportFromDate}-to-${exportToDate}.xlsx`,
+      });
+
+      setExportModalOpen(false);
+      toast.success(
+        `Exported ${exportRows.length} cash bills (${exportFromDate} to ${exportToDate}).`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to export cash bills to Excel."
+      );
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleImportExcelFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (isImportingExcel || isExportingExcel) return;
+
+    setIsImportingExcel(true);
+    try {
+      const [buffer, XLSX, custSnap, existingBillsSnap] = await Promise.all([
+        file.arrayBuffer(),
+        import("xlsx"),
+        serverGetDocs(collection(db, "customers"), "customers:cbExcelImport"),
+        serverGetDocs(
+          collection(db, "cashBills"),
+          "cashBills:excelImportExisting"
+        ),
+      ]);
+
+      const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        toast.error("Selected Excel file does not contain any sheets.");
+        return;
+      }
+
+      const importedRawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[firstSheetName],
+        { defval: "", raw: true }
+      );
+
+      if (importedRawRows.length === 0) {
+        toast.info("The Excel sheet has no cash bill rows to import.");
+        return;
+      }
+
+      interface CustomerMeta {
+        id: string;
+        name: string;
+        mobileNo: string;
+      }
+
+      const customerByNormName = new Map<string, CustomerMeta>();
+      const customerByMobile = new Map<string, CustomerMeta>();
+      for (const d of custSnap.docs) {
+        const data = d.data();
+        const meta: CustomerMeta = {
+          id: d.id,
+          name: String(data.name ?? "").trim(),
+          mobileNo: String(data.mobileNo ?? "").trim(),
+        };
+        if (meta.name) {
+          customerByNormName.set(
+            meta.name.replace(/\s+/g, " ").toLowerCase(),
+            meta
+          );
+        }
+        if (meta.mobileNo) {
+          customerByMobile.set(meta.mobileNo, meta);
+        }
+      }
+
+      const existingBillByKey = new Map<string, string>();
+      const monthMaxSeqMap = new Map<string, number>();
+
+      for (const d of existingBillsSnap.docs) {
+        const data = d.data();
+        const bNo = String(data.billNo ?? "").trim();
+        const bDate = String(data.billDate ?? "").trim();
+        const mKey =
+          typeof data.billMonthKey === "string" && data.billMonthKey
+            ? data.billMonthKey
+            : getMonthYearKey(bDate);
+        const seqVal =
+          typeof data.billSequence === "number" && Number.isFinite(data.billSequence)
+            ? data.billSequence
+            : resolveBillSequence(bNo, mKey, 0);
+        const curMax = monthMaxSeqMap.get(mKey) ?? 0;
+        if (seqVal > curMax) monthMaxSeqMap.set(mKey, seqVal);
+
+        if (bNo) {
+          existingBillByKey.set(`${bNo.toLowerCase()}::${bDate}`, d.id);
+        }
+      }
+
+      type ImportOp =
+        | { kind: "create"; payload: Record<string, unknown> }
+        | { kind: "update"; id: string; payload: Record<string, unknown> };
+
+      const ops: ImportOp[] = [];
+      const pendingCreateByKey = new Map<string, { payload: Record<string, unknown> }>();
+      const queuedUpdateById = new Map<string, { payload: Record<string, unknown> }>();
+
+      let skippedCount = 0;
+      let createdCount = 0;
+      let updatedCount = 0;
+      let unmatchedCustomerCount = 0;
+
+      const baseMs = Date.now();
+      let offsetMs = 0;
+      const fallbackDate = getTodayIso();
+
+      for (const rawRow of importedRawRows) {
+        const normalizedRow = new Map<string, unknown>();
+        for (const [colKey, colVal] of Object.entries(rawRow)) {
+          const normKey = normalizeExcelHeaderKey(colKey);
+          if (normKey) normalizedRow.set(normKey, colVal);
+        }
+
+        const billNoRaw = stringifyExcelCell(
+          readExcelCell(normalizedRow, ["billno", "billnumber", "invoiceno"])
+        );
+        const licenseeName = stringifyExcelCell(
+          readExcelCell(normalizedRow, [
+            "nameofthelicensee",
+            "licenseename",
+            "customername",
+            "partyname",
+            "name",
+          ])
+        );
+
+        if (!billNoRaw && !licenseeName) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const billDate =
+          normalizeExcelDateCell(
+            readExcelCell(normalizedRow, ["billdate", "date", "invoicedate"])
+          ) || fallbackDate;
+
+        const mobileNo = stringifyExcelCell(
+          readExcelCell(normalizedRow, [
+            "mobileno",
+            "mobile",
+            "cell",
+            "phone",
+            "phoneno",
+          ])
+        );
+
+        let grossAmt = roundTwo(
+          parseExcelNumber(
+            readExcelCell(normalizedRow, [
+              "grossamt",
+              "grossamount",
+              "totalamount",
+              "gross",
+            ])
+          )
+        );
+        const discount = roundTwo(
+          Math.max(
+            0,
+            parseExcelNumber(
+              readExcelCell(normalizedRow, ["discount", "disamt", "discountamount"])
+            )
+          )
+        );
+        let finalAmount = roundTwo(
+          parseExcelNumber(
+            readExcelCell(normalizedRow, [
+              "amount",
+              "finalamount",
+              "netamount",
+              "amt",
+            ])
+          )
+        );
+
+        if (finalAmount === 0 && grossAmt > 0) {
+          finalAmount = roundTwo(Math.max(0, grossAmt - discount));
+        } else if (grossAmt === 0 && finalAmount > 0) {
+          grossAmt = roundTwo(finalAmount + discount);
+        }
+
+        const statusRaw = stringifyExcelCell(
+          readExcelCell(normalizedRow, ["status", "billtype", "paymenttype"])
+        );
+        const statusLower = statusRaw.toLowerCase();
+
+        const rawCancelReason = stringifyExcelCell(
+          readExcelCell(normalizedRow, [
+            "cancelledreason",
+            "cancelreason",
+            "canreason",
+            "cancellationreason",
+            "reason",
+          ])
+        );
+        const cancelLower = rawCancelReason.toLowerCase();
+        const hasCancelReason =
+          Boolean(rawCancelReason) &&
+          !["no", "false", "0", "-"].includes(cancelLower);
+        const isCancelled =
+          statusLower === "cancelled" ||
+          statusLower === "cancel" ||
+          hasCancelReason;
+        const cancelReason = isCancelled ? rawCancelReason || "Cancelled" : "";
+
+        const paymentType: "Cash" | "Credit" | "Delivery" = statusLower.includes(
+          "credit"
+        )
+          ? "Credit"
+          : statusLower.includes("delivery")
+            ? "Delivery"
+            : "Cash";
+        const delivered = paymentType === "Delivery";
+        const cashAmount =
+          !isCancelled && paymentType !== "Credit" ? finalAmount : 0;
+
+        const userVal =
+          stringifyExcelCell(
+            readExcelCell(normalizedRow, [
+              "user",
+              "operator",
+              "operatorname",
+              "createdby",
+            ])
+          ) || "Admin";
+
+        const normName = licenseeName.replace(/\s+/g, " ").toLowerCase();
+        const matchedCustomer =
+          (normName ? customerByNormName.get(normName) : undefined) ??
+          (mobileNo ? customerByMobile.get(mobileNo) : undefined);
+
+        if (!matchedCustomer) {
+          unmatchedCustomerCount += 1;
+        }
+
+        const billMonthKey = getMonthYearKey(billDate);
+        const nextMonthSeq = (monthMaxSeqMap.get(billMonthKey) ?? 0) + 1;
+        const billNo = billNoRaw || `${billMonthKey}${nextMonthSeq}`;
+        const billSequence = resolveBillSequence(
+          billNo,
+          billMonthKey,
+          nextMonthSeq
+        );
+        if (billSequence > (monthMaxSeqMap.get(billMonthKey) ?? 0)) {
+          monthMaxSeqMap.set(billMonthKey, billSequence);
+        }
+
+        const basePayload: Record<string, unknown> = {
+          billMonthKey,
+          billSequence,
+          billNo,
+          billDate,
+          customerId: matchedCustomer?.id ?? "",
+          customerName: matchedCustomer?.name || licenseeName,
+          cell: mobileNo || matchedCustomer?.mobileNo || "",
+          mobileNo: mobileNo || matchedCustomer?.mobileNo || "",
+          paymentType,
+          delivered,
+          totalHallmarkAmount: grossAmt,
+          totalPhotoAmount: 0,
+          totalLogoAmount: 0,
+          grossAmount: grossAmt,
+          discount,
+          finalAmount,
+          cashAmount,
+          upiAmount: 0,
+          inWords: amountToIndianWords(finalAmount),
+          operatorName: userVal,
+          user: userVal,
+          cancelled: isCancelled,
+          cancelReason,
+          updatedAt: Timestamp.now(),
+        };
+
+        const dedupeKey = `${billNo.toLowerCase()}::${billDate}`;
+        const existingId = existingBillByKey.get(dedupeKey);
+
+        if (existingId) {
+          const queued = queuedUpdateById.get(existingId);
+          if (queued) {
+            queued.payload = { ...queued.payload, ...basePayload };
+          } else {
+            updatedCount += 1;
+            const op: ImportOp = {
+              kind: "update",
+              id: existingId,
+              payload: basePayload,
+            };
+            queuedUpdateById.set(existingId, op);
+            ops.push(op);
+          }
+        } else {
+          const pendingCreate = pendingCreateByKey.get(dedupeKey);
+          if (pendingCreate) {
+            pendingCreate.payload = { ...pendingCreate.payload, ...basePayload };
+          } else {
+            createdCount += 1;
+            const op: ImportOp = {
+              kind: "create",
+              payload: {
+                ...basePayload,
+                createdAt: Timestamp.fromMillis(baseMs + offsetMs++),
+              },
+            };
+            pendingCreateByKey.set(dedupeKey, op);
+            ops.push(op);
+          }
+        }
+      }
+
+      if (ops.length === 0) {
+        toast.info("No valid cash bill rows found in the selected Excel file.");
+        return;
+      }
+
+      const colRef = collection(db, "cashBills");
+      for (let i = 0; i < ops.length; i += FIRESTORE_BATCH_SIZE) {
+        const batch = createWriteBatch();
+        const chunk = ops.slice(i, i + FIRESTORE_BATCH_SIZE);
+        for (const op of chunk) {
+          if (op.kind === "create") {
+            batch.set(doc(colRef), op.payload);
+          } else {
+            batch.update(doc(colRef, op.id), op.payload);
+          }
+        }
+        await batch.commit();
+      }
+
+      await loadRange(fromDate, toDate, selectedCustomerId, selectedBillType);
+
+      const skipNote = skippedCount > 0 ? ` (${skippedCount} skipped)` : "";
+      const unmatchedNote =
+        unmatchedCustomerCount > 0
+          ? ` — ${unmatchedCustomerCount} without matching Customer in Customer Master`
+          : "";
+      toast.success(
+        `Excel import complete: ${createdCount} added, ${updatedCount} updated${skipNote}${unmatchedNote}.`
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to import Cash Bills from Excel."
+      );
+    } finally {
+      setIsImportingExcel(false);
+    }
   };
 
   const customerOptions = useMemo<SelectOption[]>(() => {
@@ -431,6 +961,37 @@ export function CashBillRegisterModule() {
           </label>
 
           <div className="flex items-center gap-1.5">
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={(e) => void handleImportExcelFile(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => void handleDownloadSampleExcel()}
+              disabled={isImportingExcel || isExportingExcel}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#fde68a]/80 bg-[#fffbeb] px-2.5 text-[11px] font-medium text-[#b45309] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Sample Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => importFileInputRef.current?.click()}
+              disabled={isImportingExcel || isExportingExcel}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-[#bbf7d0]/70 bg-[#ecfdf5] px-2.5 text-[11px] font-medium text-[#047857] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isImportingExcel ? "Importing..." : "Import Excel"}
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenExportModal}
+              disabled={isExportingExcel || isImportingExcel}
+              className="inline-flex h-6.5 cursor-pointer items-center rounded border border-white/40 bg-white/95 px-2.5 text-[11px] font-medium text-[#1e3a8a] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isExportingExcel ? "Exporting..." : "Export Excel"}
+            </button>
             <button
               type="button"
               onClick={handleShow}
@@ -591,7 +1152,7 @@ export function CashBillRegisterModule() {
                 User
               </th>
               <th className="w-36 px-2.5 py-1.5 text-[11.5px] font-medium">
-                Cancel Reason
+                Cancelled Reason
               </th>
             </tr>
           </thead>
@@ -734,6 +1295,104 @@ export function CashBillRegisterModule() {
           </div>
         </div>
       </div>
+
+      {/* Export Excel Date Range Modal */}
+      {exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Cash Bills to Excel"
+          onClick={() => {
+            if (!isExportingExcel) setExportModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm overflow-visible rounded border border-[#52525b] bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex h-9 items-center justify-between rounded-t border-b border-[#9a4612] bg-gradient-to-r from-[#9f3307] via-[#c76414] to-[#dd8c26] px-3.5 text-white">
+              <span className="text-[12.5px] font-medium uppercase">
+                Export Cash Bills (Excel)
+              </span>
+              <button
+                type="button"
+                disabled={isExportingExcel}
+                onClick={() => setExportModalOpen(false)}
+                aria-label="Close export modal"
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/30 bg-white/15 text-white hover:bg-white/25"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4 text-[12px]">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="cbr-export-from"
+                    className="font-medium text-[#1e3a8a]"
+                  >
+                    From Date
+                  </label>
+                  <CustomDatePicker
+                    id="cbr-export-from"
+                    ariaLabel="Export From Date"
+                    value={exportFromDate}
+                    onChange={setExportFromDate}
+                    compact
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="cbr-export-to"
+                    className="font-medium text-[#1e3a8a]"
+                  >
+                    To Date
+                  </label>
+                  <CustomDatePicker
+                    id="cbr-export-to"
+                    ariaLabel="Export To Date"
+                    value={exportToDate}
+                    onChange={setExportToDate}
+                    compact
+                  />
+                </div>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-[#334155]">
+                <input
+                  type="checkbox"
+                  checked={exportIncludeCancelled}
+                  onChange={(e) => setExportIncludeCancelled(e.target.checked)}
+                  disabled={isExportingExcel}
+                  className="h-3.5 w-3.5 accent-[#18a957]"
+                />
+                <span>Include Cancelled Bills</span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 rounded-b border-t border-[#d4d4d8] bg-[#f4f4f6] px-4 py-2.5">
+              <button
+                type="button"
+                disabled={isExportingExcel}
+                onClick={() => setExportModalOpen(false)}
+                className="inline-flex h-7.5 cursor-pointer items-center rounded border border-[#94a3b8] bg-white px-3 text-[11.5px] font-medium text-[#171717] hover:bg-[#f8fafc] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isExportingExcel}
+                onClick={() => void handleConfirmExportExcel()}
+                className="inline-flex h-7.5 cursor-pointer items-center rounded border border-[#14904a] bg-[#18a957] px-3.5 text-[11.5px] font-medium text-white hover:bg-[#14904a] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isExportingExcel ? "Exporting..." : "Download Excel"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
